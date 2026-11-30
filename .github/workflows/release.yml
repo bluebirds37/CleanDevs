@@ -14,6 +14,7 @@ env:
   BIN_NAME: cleandevs
 
 jobs:
+  # Linux / Windows：GitHub 托管 runner，直接产出发布包
   build:
     name: build ${{ matrix.asset }}
     runs-on: ${{ matrix.os }}
@@ -21,14 +22,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
-            target: aarch64-apple-darwin
-            asset: macos-aarch64
-            archive: tar.gz
-          - os: macos-14
-            target: x86_64-apple-darwin
-            asset: macos-x86_64
-            archive: tar.gz
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset: linux-x64
@@ -68,11 +61,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then VERSION="0.0.0"; fi
           NAME="${BIN_NAME}-v${VERSION}-${{ matrix.asset }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/${BIN_NAME}" "dist/${NAME}/"
-          cp README.md "dist/${NAME}/" || true
+          cp README.md LICENSE "dist/${NAME}/"
           tar -czf "dist/${NAME}.${{ matrix.archive }}" -C dist "${NAME}"
           rm -rf "dist/${NAME}"
 
@@ -82,11 +74,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then VERSION="0.0.0"; fi
-          NAME="cleandevs-v${VERSION}-${{ matrix.asset }}"
+          NAME="${BIN_NAME}-v${VERSION}-${{ matrix.asset }}"
           mkdir -p "dist/${NAME}"
-          cp "target/${{ matrix.target }}/release/cleandevs.exe" "dist/${NAME}/"
-          cp README.md "dist/${NAME}/" || true
+          cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" "dist/${NAME}/"
+          cp README.md LICENSE "dist/${NAME}/"
           cd dist && 7z a "${NAME}.${{ matrix.archive }}" "${NAME}" > /dev/null
 
       - name: Upload build artifact
@@ -96,14 +87,63 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
-    name: publish GitHub Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+  # macOS：部分账号没有托管 macOS runner（job 会直接 cancelled），
+  # 默认关闭；在仓库 Settings → Variables 里设置 MACOS_RUNNERS=true 即可启用。
+  # 关闭时用本地机器构建并 `gh release upload` 附加（见 README「打包与发布」）。
+  macos:
+    name: build macos-${{ matrix.arch }}
+    if: vars.MACOS_RUNNERS == 'true'
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="${BIN_NAME}-v${VERSION}-macos-${{ matrix.arch }}"
+          mkdir -p "dist/${NAME}"
+          cp "target/${{ matrix.target }}/release/${BIN_NAME}" "dist/${NAME}/"
+          cp README.md LICENSE "dist/${NAME}/"
+          tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
+          rm -rf "dist/${NAME}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: [build, macos]
+    if: always() && !cancelled() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:

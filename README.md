@@ -211,13 +211,27 @@ cargo test render_doc_screenshots # 重新生成 docs/screenshots/*.png（含深
 
 ### 打包与发布
 
-`.github/workflows/release.yml` 负责三平台交叉构建：推一个 `v*` 标签即自动编译 macOS（arm64 + x86_64）、Linux x64、Windows x64，打包成 `tar.gz` / `zip` 并创建 GitHub Release（含 `SHA256SUMS.txt`）。
+`.github/workflows/release.yml`：推一个 `v*` 标签即自动编译 **Linux x64 / Windows x64**，打包成 `tar.gz` / `zip` 并创建 GitHub Release（附 `SHA256SUMS.txt`）。
 
 ```bash
 git tag v0.0.1 && git push origin v0.0.1
 ```
 
-`.github/workflows/ci.yml` 在三个系统上跑 `cargo fmt --check`、`cargo clippy -D warnings` 与单元测试（截图测试因依赖 GPU 而在 CI 中跳过）。
+macOS 包由本地机器构建后附加到同一个 Release（部分账号没有托管 macOS runner，job 会直接 `cancelled`；若账号支持，在仓库 Settings → Variables 加 `MACOS_RUNNERS=true` 即可让 CI 一并产出）：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for t in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked --target $t
+  arch=${t%%-*}
+  mkdir -p "dist/cleandevs-v0.0.1-macos-$arch"
+  cp "target/$t/release/cleandevs" README.md LICENSE "dist/cleandevs-v0.0.1-macos-$arch/"
+  tar -czf "dist/cleandevs-v0.0.1-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.1-macos-$arch"
+done
+gh release upload v0.0.1 dist/*.tar.gz --clobber
+```
+
+`.github/workflows/ci.yml` 在 Linux 与 Windows 上跑 `cargo fmt --check`、`cargo clippy -D warnings` 与单元测试（截图测试因依赖 GPU 而在 CI 中跳过）。
 
 测试覆盖：
 
