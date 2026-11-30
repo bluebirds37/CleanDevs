@@ -17,7 +17,7 @@ Build-artifact cleaner and dependency explorer for every language you use — No
 | macOS（Apple Silicon） | `cleandevs-v0.0.1-macos-aarch64.tar.gz` | 解压后运行 `./cleandevs`；若被 Gatekeeper 拦下，右键 →「打开」，或 `xattr -dr com.apple.quarantine ./cleandevs` |
 | macOS（Intel） | `cleandevs-v0.0.1-macos-x86_64.tar.gz` | 同上 |
 | Windows 10/11 x64 | `cleandevs-v0.0.1-windows-x64.zip` | 解压后双击 `cleandevs.exe` |
-| Linux x64 | `cleandevs-v0.0.1-linux-x64.tar.gz` | 解压后 `./cleandevs`，需要 X11 或 Wayland 桌面环境 + OpenGL |
+| Linux x64 | `cleandevs-v0.0.1-linux-x64.tar.gz` | 解压后 `./cleandevs`，需要 X11 或 Wayland 桌面环境 + OpenGL（glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+） |
 
 每个 Release 附 `SHA256SUMS.txt` 便于校验完整性。也可从源码构建：
 
