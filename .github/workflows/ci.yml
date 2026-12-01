@@ -44,6 +44,6 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      # 截图测试需要可用的 GPU / 软件光栅化，CI 上跳过，仅跑逻辑测试。
+      # 截图测试需要可用的 GPU / 软件光栅化与中文字体，CI 上跳过，仅跑逻辑测试。
       - name: cargo test
-        run: cargo test -- --skip render_doc_screenshots --skip render_dark_screenshot
+        run: cargo test -- --skip render_doc_screenshots --skip render_dark_screenshot --skip render_clean_progress_screenshot
