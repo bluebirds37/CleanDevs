@@ -67,6 +67,7 @@ cargo build --release        # binary: target/release/cleandevs (~9 MB)
 - **Two-phase scanning:** a cheap structural walk (metadata only) collects projects and candidate directories, then rayon computes size / file count / last-modified for each candidate in parallel. Progress is reported through atomics and the UI refreshes every 120 ms.
 - **Table and filters:** directory, kind (deps / build / cache / env / package / test), project, full path, size, file count, last modified — plus keyword search, filters by kind / language / size threshold, sorting by size or time, and a "selected only" view.
 - **Selection:** single toggle, select all, invert, clear; the selected count and reclaimable size show both at the top and in the status bar.
+- **Per-row cleanup:** each row ends with `Open | Clean`, so you can delete a single folder without ticking anything first — it still goes through the same confirmation dialog; whitelisted rows show a "Whitelist" badge instead.
 - **Confirmation and Trash:** before deleting you get a dialog with count, size and delete mode. The default is the system **Trash** (recoverable); permanent deletion is an explicit switch in Settings.
 
 ### 2. Dependency explorer (global stores only)
@@ -241,7 +242,7 @@ Test coverage:
 - Maven / Gradle hash directories / Go modules / npm scopes / **uv cache package-level parsing**;
 - i18n completeness, uniqueness, values in all four languages, placeholder filling;
 - headless rendering of all five pages plus dialogs in four languages (no panics);
-- no scan on startup, selection semantics (protected items never join select-all), legacy config compatibility (a missing `lang` field keeps the whitelist).
+- no scan on startup, selection semantics (protected items never join select-all), per-row cleanup touching exactly one folder and refusing whitelisted ones, legacy config compatibility (a missing `lang` field keeps the whitelist).
 
 ## Configuration
 

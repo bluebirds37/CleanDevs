@@ -305,6 +305,43 @@ impl App {
         });
     }
 
+    /// 只清理表格中的某一条产物（行内「清理」按钮）。
+    pub fn request_clean_one(&mut self, idx: usize) {
+        let Some(artifact) = self.artifacts.get(idx) else {
+            return;
+        };
+        if artifact.protected {
+            self.toast(self.t("受白名单保护，不可清理"), true);
+            return;
+        }
+        let path = artifact.path.clone();
+        let shown = crate::scan::display_path(&path);
+        let size = artifact.size;
+        self.confirm = Some(Confirm {
+            title: self.t("确认清理产物").to_owned(),
+            lines: vec![
+                crate::i18n::fmt(self.cfg.lang, "目录：{0}", &[&shown]),
+                crate::i18n::fmt(
+                    self.cfg.lang,
+                    "将删除 {0} 个目录，预计释放 {1}",
+                    &[&1usize, &human_size(size)],
+                ),
+                crate::i18n::fmt(
+                    self.cfg.lang,
+                    "删除方式：{0}",
+                    &[&self.cfg.delete_mode.label(self.cfg.lang)],
+                ),
+            ],
+            warning: if self.cfg.delete_mode == DeleteMode::Permanent {
+                self.t("永久删除不可恢复，请确认后继续。").to_owned()
+            } else {
+                String::new()
+            },
+            accept_label: self.t("开始清理").to_owned(),
+            action: ConfirmAction::CleanArtifacts(vec![path]),
+        });
+    }
+
     fn perform_clean(&mut self, paths: Vec<PathBuf>) {
         let mode = self.cfg.delete_mode;
         let mut ok = 0usize;
@@ -1533,6 +1570,29 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(app.confirm.is_some());
+    }
+
+    #[test]
+    fn single_row_clean_targets_one_artifact() {
+        let mut app = test_app();
+        app.request_clean_one(1);
+        let confirm = app.confirm.take().expect("should open a confirm dialog");
+        match confirm.action {
+            ConfirmAction::CleanArtifacts(paths) => {
+                assert_eq!(paths.len(), 1, "只有选中的那一条");
+                assert_eq!(paths[0], app.artifacts[1].path);
+            }
+            _ => panic!("unexpected confirm action"),
+        }
+
+        app.artifacts[0].protected = true;
+        app.request_clean_one(0);
+        assert!(app.confirm.is_none(), "白名单条目不应弹出确认框");
+        assert!(app.toast.as_ref().is_some_and(|t| t.error));
+
+        // 越界索引不应 panic
+        app.request_clean_one(99);
+        assert!(app.confirm.is_none());
     }
 
     #[test]

@@ -311,7 +311,7 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette, list: &[usize]) {
                 .column(Column::initial(86.0))
                 .column(Column::initial(66.0))
                 .column(Column::initial(112.0))
-                .column(Column::exact(66.0))
+                .column(Column::exact(104.0))
                 .header(28.0, |mut row| {
                     row.col(|ui| {
                         let mut all = !app
@@ -426,11 +426,23 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette, list: &[usize]) {
                             .on_hover_text(ago_text(p.lang, a.modified));
                         });
                         row.col(|ui| {
-                            let a = &app.artifacts[idx];
-                            if a.protected {
+                            let protected = app.artifacts[idx].protected;
+                            let path = app.artifacts[idx].path.clone();
+                            if protected {
                                 theme::badge(ui, &p, t(p.lang, "白名单"), p.warn);
-                            } else if theme::link_button(ui, &p, t(p.lang, "打开")).clicked() {
-                                clean::reveal(&a.path);
+                            } else {
+                                if theme::link_button(ui, &p, t(p.lang, "打开")).clicked() {
+                                    clean::reveal(&path);
+                                }
+                                ui.add_space(3.0);
+                                theme::dot(ui, theme::alpha(p.faint, 0.5), 1.5);
+                                ui.add_space(3.0);
+                                if theme::link_button_colored(ui, &p, t(p.lang, "清理"), p.danger)
+                                    .on_hover_text(t(p.lang, "只清理这一条"))
+                                    .clicked()
+                                {
+                                    app.request_clean_one(idx);
+                                }
                             }
                         });
                     });

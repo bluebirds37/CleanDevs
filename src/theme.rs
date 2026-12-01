@@ -402,16 +402,21 @@ pub fn ghost_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
 }
 
 pub fn link_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
+    link_button_colored(ui, p, label, p.accent)
+}
+
+/// 与 `link_button` 相同，但可指定颜色（例如危险操作用 `p.danger`）。
+pub fn link_button_colored(ui: &mut Ui, p: &Palette, label: &str, tint: Color32) -> Response {
     let font = FontId::proportional(12.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, p.accent);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, tint);
     let size = galley.size() + Vec2::new(4.0, 6.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let color = if resp.hovered() {
+    let color = if !resp.hovered() {
+        tint
+    } else if tint == p.accent {
         p.accent_hover
     } else {
-        p.accent
+        lighten(tint, 26)
     };
     ui.painter().galley(rect.min, galley, color);
     if resp.hovered() {
@@ -424,6 +429,15 @@ pub fn link_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
         );
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// 逐通道提亮，用于 hover 态。
+pub fn lighten(c: Color32, by: u8) -> Color32 {
+    Color32::from_rgb(
+        c.r().saturating_add(by),
+        c.g().saturating_add(by),
+        c.b().saturating_add(by),
+    )
 }
 
 /// 胶囊筛选按钮（分段控件风格）。
