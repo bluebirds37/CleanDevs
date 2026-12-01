@@ -79,6 +79,8 @@ pub struct Confirm {
     pub warning: String,
     pub accept_label: String,
     pub action: ConfirmAction,
+    /// 为 Some 时弹窗内提供「回收站 / 永久删除」切换，仅作用于本次操作
+    pub mode: Option<DeleteMode>,
     /// 弹窗出现的时刻，用于淡入动画
     pub at: Instant,
 }
@@ -97,8 +99,20 @@ impl Confirm {
             warning,
             accept_label,
             action,
+            mode: None,
             at: Instant::now(),
         }
+    }
+
+    /// 允许在弹窗里临时切换删除方式。
+    pub fn with_mode(mut self, mode: DeleteMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
+    /// 本次操作最终采用的删除方式：弹窗里选过就用选的，否则回退到全局设置。
+    pub fn effective_mode(&self, fallback: DeleteMode) -> DeleteMode {
+        self.mode.unwrap_or(fallback)
     }
 }
 
@@ -328,11 +342,6 @@ impl App {
             return;
         }
         let (count, size) = self.selected();
-        let warning = if self.cfg.delete_mode == DeleteMode::Permanent {
-            self.t("永久删除不可恢复，请确认后继续。").to_owned()
-        } else {
-            String::new()
-        };
         let confirm = Confirm::new(
             self.t("确认清理产物").to_owned(),
             vec![
@@ -341,17 +350,13 @@ impl App {
                     "将删除 {0} 个目录，预计释放 {1}",
                     &[&count, &human_size(size)],
                 ),
-                crate::i18n::fmt(
-                    self.cfg.lang,
-                    "删除方式：{0}",
-                    &[&self.cfg.delete_mode.label(self.cfg.lang)],
-                ),
                 self.t("白名单内的目录不会出现在勾选范围内。").to_owned(),
             ],
-            warning,
+            String::new(),
             self.t("开始清理").to_owned(),
             ConfirmAction::CleanArtifacts(selected),
-        );
+        )
+        .with_mode(self.cfg.delete_mode);
         self.confirm = Some(confirm);
     }
 
@@ -367,11 +372,6 @@ impl App {
         let path = artifact.path.clone();
         let shown = crate::scan::display_path(&path);
         let size = artifact.size;
-        let warning = if self.cfg.delete_mode == DeleteMode::Permanent {
-            self.t("永久删除不可恢复，请确认后继续。").to_owned()
-        } else {
-            String::new()
-        };
         let confirm = Confirm::new(
             self.t("确认清理产物").to_owned(),
             vec![
@@ -381,23 +381,18 @@ impl App {
                     "将删除 {0} 个目录，预计释放 {1}",
                     &[&1usize, &human_size(size)],
                 ),
-                crate::i18n::fmt(
-                    self.cfg.lang,
-                    "删除方式：{0}",
-                    &[&self.cfg.delete_mode.label(self.cfg.lang)],
-                ),
             ],
-            warning,
+            String::new(),
             self.t("开始清理").to_owned(),
             ConfirmAction::CleanArtifacts(vec![path]),
-        );
+        )
+        .with_mode(self.cfg.delete_mode);
         self.confirm = Some(confirm);
     }
 
     /// 把待清理目标交给后台线程逐条删除，界面用进度浮层展示。
-    fn perform_clean(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+    fn perform_clean(&mut self, paths: Vec<PathBuf>, mode: DeleteMode, ctx: &egui::Context) {
         let lang = self.cfg.lang;
-        let mode = self.cfg.delete_mode;
         let items: Vec<clean::CleanItem> = paths
             .into_iter()
             .map(|path| {
@@ -556,17 +551,13 @@ impl App {
                     "当前占用：{0} · {1} 个包",
                     &[&human_size(store.size), &store.packages.len()],
                 ),
-                crate::i18n::fmt(
-                    self.cfg.lang,
-                    "删除方式：{0}",
-                    &[&self.cfg.delete_mode.label(self.cfg.lang)],
-                ),
             ],
             self.t("清空后依赖需要重新下载（npm install / mvn 构建 / go mod download）。")
                 .to_owned(),
             self.t("清空依赖库").to_owned(),
             ConfirmAction::ClearStore(idx),
-        );
+        )
+        .with_mode(self.cfg.delete_mode);
         self.confirm = Some(confirm);
     }
 
@@ -591,12 +582,11 @@ impl App {
         self.confirm = Some(confirm);
     }
 
-    fn perform_clear_store(&mut self, idx: usize) {
+    fn perform_clear_store(&mut self, idx: usize, mode: DeleteMode) {
         let Some(store) = self.stores.get_mut(idx) else {
             return;
         };
         let path = store.path.clone();
-        let mode = self.cfg.delete_mode;
         match clean::remove(&path, mode, self.cfg.lang) {
             Ok(()) => {
                 store.packages.clear();
@@ -1156,6 +1146,9 @@ impl App {
         let lines = confirm.lines.clone();
         let warning = confirm.warning.clone();
         let accept_label = confirm.accept_label.clone();
+        // 弹窗内可临时切换删除方式；关闭后把选择写回，重开时保持
+        let mode0 = confirm.mode;
+        let mut mode = mode0;
         let appear = anim::ease_out_cubic(confirm.at.elapsed().as_secs_f32() / 0.16);
         if appear < 1.0 {
             ctx.request_repaint();
@@ -1195,7 +1188,7 @@ impl App {
                     }),
             )
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(440.0);
                 ui.horizontal(|ui| {
                     theme::icon_tile(ui, &p, "!", p.danger, 30.0);
                     ui.add_space(2.0);
@@ -1206,6 +1199,55 @@ impl App {
                     ui.label(RichText::new(line).size(12.0).color(p.muted));
                     ui.add_space(2.0);
                 }
+                // 删除方式：本次操作可直接切换，不必先跑去设置页
+                if let Some(chosen) = mode.as_mut() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(t(p.lang, "删除方式"))
+                                .size(11.5)
+                                .color(p.faint),
+                        );
+                        ui.add_space(4.0);
+                        if theme::chip(
+                            ui,
+                            &p,
+                            t(p.lang, "回收站"),
+                            *chosen == DeleteMode::Trash,
+                            p.accent,
+                        )
+                        .clicked()
+                        {
+                            *chosen = DeleteMode::Trash;
+                        }
+                        if theme::chip(
+                            ui,
+                            &p,
+                            t(p.lang, "永久删除"),
+                            *chosen == DeleteMode::Permanent,
+                            p.danger,
+                        )
+                        .clicked()
+                        {
+                            *chosen = DeleteMode::Permanent;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(if *chosen == DeleteMode::Trash {
+                                t(p.lang, "可在回收站恢复")
+                            } else {
+                                t(p.lang, "立即释放磁盘空间")
+                            })
+                            .size(10.5)
+                            .color(p.faint),
+                        );
+                    });
+                    ui.label(
+                        RichText::new(t(p.lang, "仅对本次操作生效，不改动全局设置"))
+                            .size(10.5)
+                            .color(p.faint),
+                    );
+                }
                 if !warning.is_empty() {
                     ui.add_space(6.0);
                     Frame::new()
@@ -1214,6 +1256,20 @@ impl App {
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(RichText::new(warning).size(11.5).color(p.warn));
+                        });
+                }
+                if mode == Some(DeleteMode::Permanent) {
+                    ui.add_space(6.0);
+                    Frame::new()
+                        .fill(theme::alpha(p.danger, if p.dark { 0.16 } else { 0.10 }))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(t(p.lang, "永久删除不可恢复，请确认后继续。"))
+                                    .size(11.5)
+                                    .color(p.danger),
+                            );
                         });
                 }
                 ui.add_space(16.0);
@@ -1230,12 +1286,24 @@ impl App {
                 });
             });
 
+        // 把弹窗里选的删除方式写回去，下次打开沿用
+        if mode != mode0 {
+            if let Some(c) = &mut self.confirm {
+                c.mode = mode;
+            }
+        }
+
         if accept {
+            let mode = self
+                .confirm
+                .as_ref()
+                .map(|c| c.effective_mode(self.cfg.delete_mode))
+                .unwrap_or(self.cfg.delete_mode);
             let action = self.confirm.take().map(|c| c.action);
             if let Some(action) = action {
                 match action {
-                    ConfirmAction::CleanArtifacts(paths) => self.perform_clean(paths, ctx),
-                    ConfirmAction::ClearStore(i) => self.perform_clear_store(i),
+                    ConfirmAction::CleanArtifacts(paths) => self.perform_clean(paths, mode, ctx),
+                    ConfirmAction::ClearStore(i) => self.perform_clear_store(i, mode),
                     ConfirmAction::DeletePackage(s, pk) => self.perform_delete_package(s, pk),
                     ConfirmAction::RemoveWhitelist(i) => {
                         if i < self.cfg.whitelist.len() {
@@ -1772,6 +1840,32 @@ mod tests {
     }
 
     #[test]
+    fn render_confirm_dialog_screenshot() {
+        use egui_kittest::Harness;
+        let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots"));
+        std::fs::create_dir_all(out).unwrap();
+
+        for (lang, suffix) in [(crate::i18n::Lang::Zh, "zh"), (crate::i18n::Lang::En, "en")] {
+            let mut app = demo_app(lang);
+            app.page = Page::Artifacts;
+            app.request_clean();
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(1440.0, 920.0))
+                .wgpu()
+                .with_accessibility_check(false)
+                .with_context_setup(move |ctx| {
+                    theme::install(ctx, lang, false);
+                })
+                .build_ui(|ui| app.draw(ui));
+            harness.run_steps(12);
+            let image = harness.render().expect("render confirm dialog");
+            image
+                .save(out.join(format!("confirm-clean-{suffix}.png")))
+                .expect("save png");
+        }
+    }
+
+    #[test]
     fn renders_every_page_without_panic() {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -2111,6 +2205,54 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(app.confirm.is_some());
+    }
+
+    #[test]
+    fn confirm_clean_can_switch_delete_mode() {
+        let mut app = test_app();
+        app.cfg.delete_mode = DeleteMode::Trash;
+        app.request_clean();
+        let confirm = app.confirm.as_ref().expect("应弹出确认框");
+        assert_eq!(
+            confirm.mode,
+            Some(DeleteMode::Trash),
+            "弹窗默认沿用全局设置，但允许切换"
+        );
+        assert_eq!(
+            confirm.effective_mode(DeleteMode::Permanent),
+            DeleteMode::Trash
+        );
+
+        // 模拟在弹窗里点「永久删除」
+        if let Some(c) = app.confirm.as_mut() {
+            c.mode = Some(DeleteMode::Permanent);
+        }
+        assert_eq!(
+            app.confirm
+                .as_ref()
+                .unwrap()
+                .effective_mode(DeleteMode::Trash),
+            DeleteMode::Permanent,
+            "弹窗内选的方式要优先于全局设置"
+        );
+        // 全局配置不应被弹窗改动
+        assert_eq!(app.cfg.delete_mode, DeleteMode::Trash);
+
+        // 单条清理与清空依赖库同样带切换
+        app.confirm = None;
+        app.request_clean_one(1);
+        assert_eq!(
+            app.confirm.as_ref().unwrap().mode,
+            Some(DeleteMode::Trash),
+            "行内清理也要能切换方式"
+        );
+        app.confirm = None;
+        app.request_clear_store(0);
+        assert_eq!(
+            app.confirm.as_ref().unwrap().mode,
+            Some(DeleteMode::Trash),
+            "清空依赖库也要能切换方式"
+        );
     }
 
     #[test]

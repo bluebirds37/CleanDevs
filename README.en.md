@@ -53,7 +53,13 @@ Cleaning has its own progress overlay: live percentage, folders handled, space f
 | --- | --- |
 | ![clean-progress-en](docs/screenshots/clean-progress-en.png) | ![clean-progress-zh](docs/screenshots/clean-progress-zh.png) |
 
-> Every image above is a real render of the app (egui offscreen wgpu rendering; regenerate with `cargo test render_doc_screenshots` / `render_dark_screenshot`, see "Development & testing").
+The confirmation dialog can flip between Trash and permanent delete on the spot — no trip to Settings:
+
+| Confirm cleanup (English) | Confirm cleanup (中文) |
+| --- | --- |
+| ![confirm-en](docs/screenshots/confirm-clean-en.png) | ![confirm-zh](docs/screenshots/confirm-clean-zh.png) |
+
+> Every image above is a real render of the app (egui offscreen wgpu rendering; regenerate with `cargo test render_doc_screenshots` / `render_dark_screenshot` / `render_confirm_dialog_screenshot`, see "Development & testing").
 
 **One UI, four languages out of the box:**
 
@@ -74,7 +80,7 @@ Cleaning has its own progress overlay: live percentage, folders handled, space f
 - **Table and filters:** directory, kind (deps / build / cache / env / package / test), project, full path, size, file count, last modified — plus keyword search, filters by kind / language / size threshold, sorting by size or time, and a "selected only" view.
 - **Selection:** single toggle, select all, invert, clear; the selected count and reclaimable size show both at the top and in the status bar.
 - **Per-row cleanup:** each row ends with `Open | Clean`, so you can delete a single folder without ticking anything first — it still goes through the same confirmation dialog; whitelisted rows show a "Whitelist" badge instead.
-- **Confirmation and Trash:** before deleting you get a dialog with count, size and delete mode. The default is the system **Trash** (recoverable); permanent deletion is an explicit switch in Settings.
+- **Confirmation with an inline delete-mode switch:** the dialog lists count and size, and lets you flip between **Trash (recoverable)** and **Permanent (frees space now)** right there — the warning box and danger styling follow the choice. It applies to that run only and never rewrites the global default in Settings (Trash by default).
 - **Background cleanup with live progress:** deletion runs on a worker thread, item by item, while a progress overlay reports the live percentage, `3 / 12 done`, cumulative space freed, elapsed time and the folder currently being removed. Cancel at any time — deleted folders are not restored, remaining ones are simply skipped. When it finishes you get a check-mark animation plus a summary, and the table/status refresh automatically.
 
 ### 2. Dependency explorer (global stores only)
@@ -175,7 +181,7 @@ Platform notes:
 1. Open the app → on the Overview page click "Add scan folder" and pick a code root (e.g. `~/CodeSpaces`).
 2. Scanning starts automatically; the header and status bar show directories / files / artifacts live, and you can cancel at any time.
 3. Go to "Scan & clean", filter by kind or size, and tick the directories you want gone.
-4. Click "Clean selected", check count and size in the dialog, press Enter (they go to Trash by default).
+4. Click "Clean selected", check count and size in the dialog (switch Trash / permanent there if you want), press Enter — they go to Trash by default;
 5. Add production output directories to the whitelist so they are never selected again.
 
 ---
@@ -202,7 +208,7 @@ Platform notes:
 ## Safety by design
 
 - **Two-layer interception:** whitelist plus built-in protection for system paths (`/`, `/System`, `/usr`, `/bin`, `/etc`, `/Library`, `C:\Windows`, …).
-- **Trash by default:** accidental deletions are recoverable from the system trash; permanent deletion requires an explicit switch in Settings and a second confirmation.
+- **Trash by default:** accidental deletions are recoverable from the system trash; permanent deletion has to be chosen explicitly (Settings default or the switch inside the confirm dialog) and confirmed twice.
 - **No symlink traversal:** neither scanning nor deletion follows links elsewhere.
 - **Path validation:** too-shallow paths (e.g. `/Users`) and the home directory itself are refused.
 - **No network calls:** no version or vulnerability lookups, no telemetry.
@@ -233,9 +239,10 @@ Data flow: `App` owns config and scan results → background threads scan (`Scan
 ## Development & testing
 
 ```bash
-cargo test                        # all unit tests
-cargo test render_doc_screenshots # regenerate docs/screenshots/*.png (incl. dark theme)
+cargo test                                  # all unit tests
+cargo test render_doc_screenshots           # regenerate docs/screenshots/*.png (incl. dark theme)
 cargo test render_clean_progress_screenshot # regenerate the clean-progress overlay shots
+cargo test render_confirm_dialog_screenshot # regenerate the confirm dialog shots
 ```
 
 Tests cover: multi-language artifact detection, whitelist protection, generic names, hidden `.venv`; Maven / Gradle hash dirs / Go modules / npm scopes / **uv package-level parsing**; i18n table completeness, uniqueness, all four languages and placeholder filling; headless rendering of every page and dialog in four languages; the background clean job (only the given targets are deleted, already-gone targets don't fail, progress atomics and summary are correct) plus the overlay screenshot; easing bounds, tween convergence and colour lerp endpoints; no scan on startup, selection semantics and the single-row clean guard.
@@ -270,7 +277,7 @@ Test coverage:
 - Maven / Gradle hash directories / Go modules / npm scopes / **uv cache package-level parsing**;
 - i18n completeness, uniqueness, values in all four languages, placeholder filling;
 - headless rendering of all five pages plus dialogs in four languages (no panics);
-- no scan on startup, selection semantics (protected items never join select-all), per-row cleanup touching exactly one folder and refusing whitelisted ones, legacy config compatibility (a missing `lang` field keeps the whitelist).
+- no scan on startup, selection semantics (protected items never join select-all), per-row cleanup touching exactly one folder and refusing whitelisted ones, the dialog's delete-mode switch (scoped to that run, global config untouched), legacy config compatibility (a missing `lang` field keeps the whitelist).
 
 ## Configuration
 
