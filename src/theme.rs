@@ -717,6 +717,36 @@ pub fn icon_tile(ui: &mut Ui, p: &Palette, glyph: &str, color: Color32, size: f3
     rect
 }
 
+// ---------------------------------------------------------------- 品牌标志
+
+/// 品牌标志纹理：首次使用时生成并缓存到 Context，切换页面不重建。
+pub fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("cd_logo_texture");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return tex;
+    }
+    let tex = ctx.load_texture(
+        "cleandevs-logo",
+        crate::logo::color_image(128),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+/// 占用 size×size 的布局位置并画出标志。
+pub fn logo(ui: &mut Ui, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_logo(ui, rect);
+    resp
+}
+
+/// 把标志画进指定矩形（不参与布局）。
+pub fn paint_logo(ui: &Ui, rect: Rect) {
+    let tex = logo_texture(ui.ctx());
+    egui::Image::new(&tex).paint_at(ui, rect);
+}
+
 // ---------------------------------------------------------------- 图标（纯绘制，避免字体缺字）
 
 #[derive(Clone, Copy)]

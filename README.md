@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/png/logo-256.png" width="104" alt="CleanDevs logo">
+</p>
+
 # CleanDevs · 开发产物扫描清理与依赖管家
 
 **简体中文** ｜ [English](README.en.md)
@@ -59,7 +63,13 @@ cargo build --release        # 产物：target/release/cleandevs（约 9 MB）
 | --- | --- |
 | ![confirm-zh](docs/screenshots/confirm-clean-zh.png) | ![confirm-en](docs/screenshots/confirm-clean-en.png) |
 
-> 以上均为应用真实渲染结果（egui 离屏 wgpu 渲染，`cargo test render_doc_screenshots` / `render_dark_screenshot` / `render_confirm_dialog_screenshot` 可重新生成，见「开发与测试」）。
+首次启动不扫描任何目录，先引导你添加目录：
+
+| 首次使用（中文） | 首次使用（English） |
+| --- | --- |
+| ![welcome-zh](docs/screenshots/welcome-zh.png) | ![welcome-en](docs/screenshots/welcome-en.png) |
+
+> 以上均为应用真实渲染结果（egui 离屏 wgpu 渲染，`cargo test render_doc_screenshots` / `render_dark_screenshot` / `render_confirm_dialog_screenshot` / `render_welcome_screenshot` 可重新生成，见「开发与测试」）。
 
 **同一套界面，四种语言开箱可用：**
 
@@ -230,11 +240,26 @@ src/
 ├── deps.rs        依赖库发现与解析（Versioned / UvCache / GoMod / SitePackages / NodeModules / CrateFiles / Buckets / Opaque）
 ├── config.rs      配置持久化（语言、白名单、根目录、主题、删除方式、扫描参数）
 ├── clean.rs       删除执行（回收站/永久）+ 路径防护 + 后台清理任务与进度 + 文件管理器定位
+├── logo.rs        品牌标志：程序化渲染（4×4 超采样），供窗口图标 / 界面 / 图标素材使用
 └── views/         概览、扫描清理、依赖库、白名单、设置五个页面
+assets/            品牌素材：logo.svg、多尺寸 PNG、icon.icns / icon.ico
 docs/screenshots/  文档截图（由测试自动生成）
 ```
 
 数据流：`App` 持有配置与扫描结果 → 后台线程扫描（`ScanHandle` + `Progress` 原子量）/ 后台线程清理（`CleanHandle` + `CleanProgress` 原子量）→ 主线程轮询并驱动补间 → 视图只读渲染 + 发事件改状态。
+
+## 品牌与图标
+
+标志的语义：**一个 C 形环，缺口里那块琥珀色方块就是被扫出去的产物**——环代表保留下来的项目，方块代表可以回收的构建中间产物。靛蓝到紫罗兰的渐变与界面强调色一致，缩到 16 px 仍能认出"C"。
+
+| 文件 | 用途 |
+| --- | --- |
+| `assets/logo.svg` | 矢量母版，可无限放大，用于宣传物料 / 印刷 |
+| `assets/png/logo-{16,32,48,64,128,256,512,1024}.png` | 位图多尺寸，README、商店与文档用 |
+| `assets/icon.icns` | macOS 应用图标（由 `assets/icon.iconset/` 经 `iconutil -c icns` 打包） |
+| `assets/icon.ico` | Windows 图标（16–256 px 多尺寸 PNG 负载） |
+
+应用**不在运行时读取这些文件**：窗口图标由 `logo::icon(256)` 生成，界面里的标志由 `theme::logo()` 用同一套几何渲染并缓存成纹理，所以不存在缩放模糊，也不额外依赖图片解码库。改完几何后跑一次 `cargo test writes_logo_assets` 即可重新生成全部 PNG / ICO / iconset，再执行一次 iconutil 更新 `.icns`。
 
 ## 开发与测试
 
@@ -243,6 +268,8 @@ cargo test                                    # 全部单元测试
 cargo test render_doc_screenshots             # 重新生成 docs/screenshots/*.png（含深色）
 cargo test render_clean_progress_screenshot   # 清理进度浮层截图
 cargo test render_confirm_dialog_screenshot   # 确认弹窗（删除方式切换）截图
+cargo test render_welcome_screenshot          # 首次使用引导截图
+cargo test writes_logo_assets                 # 重新生成 assets/ 下的 logo 位图与 icon.ico/iconset
 ```
 
 ### 打包与发布
@@ -277,6 +304,7 @@ gh release upload v0.0.1 dist/*.tar.gz --clobber
 - 五个页面 + 弹窗在四种语言下的无头渲染（不 panic）；
 - 后台清理任务：只删给定目标、已消失的目标不报错、进度原子量与汇总结果正确；清理浮层截图渲染；
 - 缓动曲线取值、补间收敛不越界、颜色插值端点；
+- 标志渲染：圆角外透明、环与方块的颜色分区、整块不透明；
 - 启动不自动扫描、勾选语义（受保护项不参与全选）、单条清理只作用于当前行且白名单条目被拒、确认弹窗内切换删除方式（只影响本次操作、不改全局配置）、旧版配置兼容（缺 `lang` 字段不丢白名单）。
 
 ## 配置文件

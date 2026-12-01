@@ -420,8 +420,8 @@ fn welcome(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         ui.set_min_width(ui.available_width());
         ui.vertical_centered(|ui| {
             ui.add_space(34.0);
-            ui.label(RichText::new("CD").size(26.0).strong().color(theme::alpha(p.accent, 0.55)));
-            ui.add_space(10.0);
+            theme::logo(ui, 58.0);
+            ui.add_space(12.0);
             ui.label(RichText::new(t(p.lang, "先选一个代码目录")).size(15.0).strong().color(p.text));
             ui.add_space(4.0);
             ui.label(

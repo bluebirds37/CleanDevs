@@ -2,3 +2,6 @@
 .DS_Store
 *.log
 /dist
+
+# 图标集由 `cargo test writes_logo_assets` 重新生成，不纳入版本库
+/assets/icon.iconset/

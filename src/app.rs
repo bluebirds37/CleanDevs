@@ -885,28 +885,7 @@ impl App {
                 // 品牌
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
-                    let g = ui.painter();
-                    g.rect_filled(rect, CornerRadius::same(10), p.accent);
-                    g.rect_filled(
-                        egui::Rect::from_min_size(
-                            rect.min + Vec2::new(0.0, rect.height() * 0.55),
-                            Vec2::new(rect.width(), rect.height() * 0.45),
-                        ),
-                        CornerRadius {
-                            nw: 0,
-                            ne: 0,
-                            sw: 10,
-                            se: 10,
-                        },
-                        theme::alpha(Color32::WHITE, 0.16),
-                    );
-                    g.text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "CD",
-                        egui::FontId::proportional(15.0),
-                        Color32::WHITE,
-                    );
+                    theme::paint_logo(ui, rect);
                     ui.add_space(2.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("CleanDevs").size(15.0).strong().color(p.text));
@@ -1861,6 +1840,35 @@ mod tests {
             let image = harness.render().expect("render confirm dialog");
             image
                 .save(out.join(format!("confirm-clean-{suffix}.png")))
+                .expect("save png");
+        }
+    }
+
+    #[test]
+    fn render_welcome_screenshot() {
+        use egui_kittest::Harness;
+        let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots"));
+        std::fs::create_dir_all(out).unwrap();
+
+        for (lang, suffix) in [(crate::i18n::Lang::Zh, "zh"), (crate::i18n::Lang::En, "en")] {
+            let mut app = demo_app(lang);
+            app.artifacts.clear();
+            app.projects.clear();
+            app.cfg.roots.clear();
+            app.page = Page::Overview;
+            app.settle_animations();
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(1440.0, 920.0))
+                .wgpu()
+                .with_accessibility_check(false)
+                .with_context_setup(move |ctx| {
+                    theme::install(ctx, lang, false);
+                })
+                .build_ui(|ui| app.draw(ui));
+            harness.run_steps(12);
+            let image = harness.render().expect("render welcome");
+            image
+                .save(out.join(format!("welcome-{suffix}.png")))
                 .expect("save png");
         }
     }

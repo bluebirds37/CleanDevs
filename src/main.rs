@@ -8,6 +8,7 @@ mod clean;
 mod config;
 mod deps;
 mod i18n;
+mod logo;
 mod model;
 mod rules;
 mod scan;
@@ -44,39 +45,9 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// 生成窗口图标：紫青渐变的圆角方块。
+/// 窗口图标：与 assets/logo.svg 同一套几何（见 logo.rs）。
 fn app_icon() -> egui::IconData {
-    let size = 64u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let radius = 14.0f32;
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let cx = fx.clamp(radius, size as f32 - radius);
-            let cy = fy.clamp(radius, size as f32 - radius);
-            let dx = fx - cx;
-            let dy = fy - cy;
-            if (dx * dx + dy * dy).sqrt() > radius {
-                rgba[idx + 3] = 0;
-                continue;
-            }
-            let t = (fx + fy) / (size as f32 * 2.0);
-            let r = 79.0 + (34.0 - 79.0) * t;
-            let g = 70.0 + (211.0 - 70.0) * t;
-            let b = 229.0 + (238.0 - 229.0) * t;
-            rgba[idx] = r as u8;
-            rgba[idx + 1] = g as u8;
-            rgba[idx + 2] = b as u8;
-            rgba[idx + 3] = 255;
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: size,
-        height: size,
-    }
+    logo::icon(256)
 }
 
 /// 无界面扫描报告：`cleandevs --scan-report`
