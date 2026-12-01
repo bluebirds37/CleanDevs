@@ -47,6 +47,12 @@ cargo build --release        # binary: target/release/cleandevs (~9 MB)
 | --- | --- |
 | ![whitelist](docs/screenshots/whitelist-en.png) | ![dark](docs/screenshots/overview-en-dark.png) |
 
+Cleaning has its own progress overlay: live percentage, folders handled, space freed so far, a shimmering progress bar and the folder currently being deleted — and you can cancel any time.
+
+| Clean progress (English) | Clean progress (中文) |
+| --- | --- |
+| ![clean-progress-en](docs/screenshots/clean-progress-en.png) | ![clean-progress-zh](docs/screenshots/clean-progress-zh.png) |
+
 > Every image above is a real render of the app (egui offscreen wgpu rendering; regenerate with `cargo test render_doc_screenshots` / `render_dark_screenshot`, see "Development & testing").
 
 **One UI, four languages out of the box:**
@@ -69,6 +75,7 @@ cargo build --release        # binary: target/release/cleandevs (~9 MB)
 - **Selection:** single toggle, select all, invert, clear; the selected count and reclaimable size show both at the top and in the status bar.
 - **Per-row cleanup:** each row ends with `Open | Clean`, so you can delete a single folder without ticking anything first — it still goes through the same confirmation dialog; whitelisted rows show a "Whitelist" badge instead.
 - **Confirmation and Trash:** before deleting you get a dialog with count, size and delete mode. The default is the system **Trash** (recoverable); permanent deletion is an explicit switch in Settings.
+- **Background cleanup with live progress:** deletion runs on a worker thread, item by item, while a progress overlay reports the live percentage, `3 / 12 done`, cumulative space freed, elapsed time and the folder currently being removed. Cancel at any time — deleted folders are not restored, remaining ones are simply skipped. When it finishes you get a check-mark animation plus a summary, and the table/status refresh automatically.
 
 ### 2. Dependency explorer (global stores only)
 
@@ -102,6 +109,23 @@ Total reclaimable space, artifact directory count, projects detected, latest act
 ### 5. Settings
 
 UI language, light/dark theme, delete mode (Trash / permanent), max scan depth (2–14), skip hidden directories, worker thread count, scan root management, config path and version info. Everything is persisted the moment you change it.
+
+### 6. Motion and progress feedback
+
+Every animation is a hand-drawn eased tween (no extra UI dependency), and repaints are requested only while something is actually moving, so an idle window costs no CPU:
+
+| Where | What happens |
+| --- | --- |
+| Page switch | Content fades in and lifts slightly (240 ms) instead of snapping |
+| Side navigation | Hover/active background cross-fades; the active bar grows from its middle |
+| Buttons / links / filter chips | 110–130 ms hover easing; link underline expands left to right; chip selection cross-fades |
+| Scanning | Flowing highlight under the header, spinner in the header, breathing dot in the status bar, shimmer inside the progress bar |
+| Cleaning | Full-screen dim + centered progress card: percentage, item count, freed bytes, elapsed time, current target; a check mark pops in on completion |
+| Numbers | Overview stats and the sidebar total roll from 0 to their value after a scan; language bars grow from zero |
+| Dependencies | Spinner plus breathing ellipsis while reading; store cards cross-fade on hover/selection |
+| Toasts & dialogs | Toasts slide in from the bottom-right and fade out (click to dismiss); dialog backdrop fades and the card lifts |
+
+All progress bars go through `theme::progress_bar_anim`: track, rounded fill, top highlight, and — when `live` — a looping shimmer plus a leading dot once the fraction is known.
 
 ---
 
@@ -190,27 +214,31 @@ Platform notes:
 ```
 src/
 ├── main.rs        window/icon setup, CLI: --scan-report / --deps-report
-├── app.rs         app state, side navigation, header, status bar, clean & dep flows, confirm dialog
-├── i18n.rs        translation tables (Lang + 340 ROWS + {0} placeholder filling)
-├── theme.rs       palette (light/dark), CJK font fallback, hand-drawn card/button/chip/icon widgets
+├── app.rs         app state, side navigation, header, status bar, clean & dep flows, confirm dialog, clean progress overlay
+├── anim.rs        motion primitives: easing curves, exponential tween, pulse/spin phase, hand-drawn spinner and check mark
+├── i18n.rs        translation tables (Lang + 350 ROWS + {0} placeholder filling)
+├── theme.rs       palette (light/dark), CJK font fallback, hand-drawn card/button/chip/progress-bar/icon widgets
 ├── model.rs       artifact/project/language/kind models, size, count and relative-time formatting
 ├── rules.rs       artifact detection rules (strong signals + project evidence + home-dir noise filter)
 ├── scan.rs        scan engine: one walk to collect structure, rayon to size in parallel, atomics for progress
 ├── deps.rs        dependency store discovery and parsing (Versioned / UvCache / GoMod / SitePackages / NodeModules / CrateFiles / Buckets / Opaque)
 ├── config.rs      config persistence (language, whitelist, roots, theme, delete mode, scan options)
-├── clean.rs       deletion (trash/permanent) + path guards + reveal in file manager
+├── clean.rs       deletion (trash/permanent) + path guards + background clean job with progress + reveal in file manager
 └── views/         the five pages: overview, scan & clean, dependencies, whitelist, settings
 docs/screenshots/  documentation screenshots (generated by tests)
 ```
 
-Data flow: `App` owns config and scan results → a background thread scans (`ScanHandle` + `Progress` atomics) → the main thread polls → views render read-only and emit events that mutate state.
+Data flow: `App` owns config and scan results → background threads scan (`ScanHandle` + `Progress` atomics) and clean (`CleanHandle` + `CleanProgress` atomics) → the main thread polls and drives the tweens → views render read-only and emit events that mutate state.
 
 ## Development & testing
 
 ```bash
 cargo test                        # all unit tests
 cargo test render_doc_screenshots # regenerate docs/screenshots/*.png (incl. dark theme)
+cargo test render_clean_progress_screenshot # regenerate the clean-progress overlay shots
 ```
+
+Tests cover: multi-language artifact detection, whitelist protection, generic names, hidden `.venv`; Maven / Gradle hash dirs / Go modules / npm scopes / **uv package-level parsing**; i18n table completeness, uniqueness, all four languages and placeholder filling; headless rendering of every page and dialog in four languages; the background clean job (only the given targets are deleted, already-gone targets don't fail, progress atomics and summary are correct) plus the overlay screenshot; easing bounds, tween convergence and colour lerp endpoints; no scan on startup, selection semantics and the single-row clean guard.
 
 ### Packaging & releases
 

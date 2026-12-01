@@ -339,8 +339,15 @@ fn paint_label_button(
     let w = (galley.size().x + 26.0).max(min_width);
     let h = 30.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let hovered = resp.hovered();
-    let fill = if hovered { bg_hover } else { bg };
+    // 悬停底色做 130ms 缓动，鼠标划过时不会突兀地闪一下
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.13);
+    let fill = if hover > 0.002 {
+        crate::anim::lerp_color(bg, bg_hover, hover)
+    } else {
+        bg
+    };
     ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
     if let Some(b) = border {
         ui.painter().rect_stroke(
@@ -411,19 +418,23 @@ pub fn link_button_colored(ui: &mut Ui, p: &Palette, label: &str, tint: Color32)
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, tint);
     let size = galley.size() + Vec2::new(4.0, 6.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let color = if !resp.hovered() {
-        tint
-    } else if tint == p.accent {
+    // hover 时颜色提亮、下划线从左到右展开
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.11);
+    let target = if tint == p.accent {
         p.accent_hover
     } else {
         lighten(tint, 26)
     };
+    let color = crate::anim::lerp_color(tint, target, hover);
     ui.painter().galley(rect.min, galley, color);
-    if resp.hovered() {
+    if hover > 0.01 {
+        let w = rect.width() * crate::anim::ease_out_cubic(hover);
         ui.painter().line_segment(
             [
                 Pos2::new(rect.min.x, rect.max.y - 1.0),
-                Pos2::new(rect.max.x, rect.max.y - 1.0),
+                Pos2::new(rect.min.x + w, rect.max.y - 1.0),
             ],
             Stroke::new(1.0, color),
         );
@@ -446,23 +457,22 @@ pub fn chip(ui: &mut Ui, p: &Palette, label: &str, active: bool, accent: Color32
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.text);
     let size = Vec2::new(galley.size().x + 22.0, 27.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let bg = if active {
-        alpha(accent, if p.dark { 0.22 } else { 0.12 })
-    } else if resp.hovered() {
-        p.card_soft
-    } else {
-        Color32::TRANSPARENT
-    };
+    let ctx = ui.ctx().clone();
+    let hover = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
+    // 选中态与悬停态分层叠加，切换筛选时底色是渐变过去的
+    let on = ctx.animate_bool_with_time(resp.id.with("on"), active, 0.16);
+    let base = crate::anim::lerp_color(Color32::TRANSPARENT, p.card_soft, hover);
+    let bg = crate::anim::lerp_color(base, alpha(accent, if p.dark { 0.22 } else { 0.12 }), on);
     ui.painter().rect_filled(rect, CornerRadius::same(13), bg);
-    if active {
+    if on > 0.01 {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(13),
-            Stroke::new(1.0, alpha(accent, 0.55)),
+            Stroke::new(1.0, alpha(accent, 0.55 * on)),
             StrokeKind::Inside,
         );
     }
-    let color = if active { accent } else { p.muted };
+    let color = crate::anim::lerp_color(p.muted, accent, on);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, color);
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -490,15 +500,129 @@ pub fn stat_card(ui: &mut Ui, p: &Palette, label: &str, value: &str, hint: &str,
 }
 
 pub fn progress_bar(ui: &mut Ui, p: &Palette, frac: f32, color: Color32, height: f32) {
+    progress_bar_anim(ui, p, frac, color, height, false);
+}
+
+/// 进度条：轨道 + 圆角填充 + 顶部高光；`live` 时再加一层流光并持续重绘，
+/// 用来表达「任务还在跑」。`frac` 为 0 且 live 时按不确定态处理（整条轨道扫光）。
+pub fn progress_bar_anim(
+    ui: &mut Ui,
+    p: &Palette,
+    frac: f32,
+    color: Color32,
+    height: f32,
+    live: bool,
+) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let radius = CornerRadius::same((height / 2.0) as u8);
+    let radius = CornerRadius::same(((height / 2.0) as u8).max(1));
+    let frac = frac.clamp(0.0, 1.0);
     ui.painter().rect_filled(rect, radius, p.card_soft);
-    let w = (rect.width() * frac.clamp(0.0, 1.0)).max(0.0);
+
+    let w = rect.width() * frac;
     if w > 0.5 {
         let bar = Rect::from_min_size(rect.min, Vec2::new(w, height));
         ui.painter().rect_filled(bar, radius, color);
+        // 上半部分提亮，实心条才有厚度感
+        ui.painter().rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(w, height * 0.5)),
+            CornerRadius {
+                nw: radius.nw,
+                ne: radius.ne,
+                sw: 0,
+                se: 0,
+            },
+            alpha(Color32::WHITE, if p.dark { 0.05 } else { 0.16 }),
+        );
     }
+
+    if live {
+        let phase = crate::anim::time(ui.ctx());
+        let band = (rect.width() * 0.24).max(46.0);
+        let track = if w > band {
+            // 已知进度：流光在已完成段内循环
+            Rect::from_min_size(rect.min, Vec2::new(w, height))
+        } else {
+            // 不确定：整条轨道扫光
+            rect
+        };
+        let span = track.width() + band;
+        let x = (phase * 260.0).rem_euclid(span.max(1.0)) - band;
+        let hl = Rect::from_min_size(
+            Pos2::new(track.min.x + x, track.min.y),
+            Vec2::new(band, height),
+        );
+        let clipped = ui.painter().with_clip_rect(hl.intersect(track));
+        clipped.rect_filled(hl, CornerRadius::same(1), alpha(Color32::WHITE, 0.20));
+        // 进度前端的小光点，让推进方向更明确
+        if w > 6.0 {
+            ui.painter().circle_filled(
+                Pos2::new(rect.min.x + w - height * 0.5, rect.center().y),
+                height * 0.55,
+                alpha(Color32::WHITE, 0.28),
+            );
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+/// 固定方框内的旋转加载圈（自带重绘请求）。
+pub fn spinner_ui(ui: &mut Ui, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size, size), Sense::hover());
+    let phase = crate::anim::spin(ui.ctx(), 0.7);
+    crate::anim::spinner(
+        ui.painter(),
+        rect.center(),
+        size * 0.40,
+        color,
+        phase,
+        (size * 0.13).max(1.6),
+    );
+    ui.ctx().request_repaint();
+}
+
+/// 带呼吸光晕的状态点：任务进行中用它代替普通圆点。
+pub fn pulse_dot(ui: &mut Ui, color: Color32, radius: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(radius * 2.0 + 2.0), Sense::hover());
+    let phase = crate::anim::pulse(ui.ctx(), 1.7);
+    crate::anim::halo(ui.painter(), rect.center(), radius, color, phase);
+    ui.painter().circle_filled(rect.center(), radius, color);
+    ui.ctx().request_repaint();
+}
+
+/// 完成气泡（圆底 + 打勾），`progress` 0..1 控制弹出与描边。
+pub fn check_bubble(ui: &mut Ui, p: &Palette, size: f32, progress: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    crate::anim::check_badge(
+        ui.painter(),
+        rect.center(),
+        size * 0.5,
+        p.success,
+        p.success_soft,
+        progress,
+    );
+}
+
+/// 读取/扫描中的占位块：旋转圈 + 呼吸省略号。
+pub fn loading_block(ui: &mut Ui, p: &Palette, title: &str, desc: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(28.0);
+        spinner_ui(ui, 34.0, p.accent);
+        ui.add_space(8.0);
+        let phase = crate::anim::pulse(ui.ctx(), 1.4);
+        let dots = ".".repeat(1 + (phase * 3.0) as usize);
+        ui.label(
+            RichText::new(format!("{title}{dots}"))
+                .size(14.0)
+                .strong()
+                .color(p.text),
+        );
+        if !desc.is_empty() {
+            ui.add_space(3.0);
+            ui.label(RichText::new(desc).size(12.0).color(p.muted));
+        }
+        ui.add_space(28.0);
+    });
 }
 
 /// 水平比例条（用于语言分布）。

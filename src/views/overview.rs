@@ -69,6 +69,8 @@ fn scan_banner(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     let prog = app.progress();
     theme::card(p).show(ui, |ui| {
         ui.horizontal(|ui| {
+            theme::spinner_ui(ui, 14.0, p.accent);
+            ui.add_space(2.0);
             ui.label(
                 RichText::new(t(p.lang, "正在扫描"))
                     .size(13.0)
@@ -101,7 +103,7 @@ fn scan_banner(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
             } else {
                 ((pr.dirs.load(std::sync::atomic::Ordering::Relaxed) as f32) / 900.0).min(0.95)
             };
-            theme::progress_bar(ui, p, frac, p.accent, 6.0);
+            theme::progress_bar_anim(ui, p, frac, p.accent, 6.0, true);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(
@@ -142,18 +144,25 @@ fn scan_banner(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
 }
 
 fn stats_row(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let ctx = ui.ctx().clone();
     let total = app.total_artifact_size();
     let (sel_count, sel_size) = app.selected();
     let count = app.artifacts.len();
     let projects = app.projects.len();
     let latest = app.latest_activity();
     let files: u64 = app.artifacts.iter().map(|a| a.files).sum();
+
+    // 数值从 0 滚动到目标，扫描刚结束时有一小段「数字往上跑」的效果
+    let total_shown = app.counter("overview_total", total as f32, &ctx) as u64;
+    let count_shown = app.counter("overview_count", count as f32, &ctx);
+    let projects_shown = app.counter("overview_projects", projects as f32, &ctx);
+
     ui.columns(4, |cols| {
         theme::stat_card(
             &mut cols[0],
             p,
             t(p.lang, "可回收空间"),
-            &human_size(total),
+            &human_size(total_shown),
             &fmt(
                 p.lang,
                 "已勾选 {0} 项 · {1}",
@@ -165,7 +174,7 @@ fn stats_row(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
             &mut cols[1],
             p,
             t(p.lang, "产物目录"),
-            &count.to_string(),
+            &format!("{:.0}", count_shown),
             &fmt(p.lang, "共 {0} 个文件", &[&human_count(p.lang, files)]),
             Color32::from_rgb(0xF5, 0x9E, 0x0B),
         );
@@ -173,7 +182,7 @@ fn stats_row(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
             &mut cols[2],
             p,
             t(p.lang, "识别项目"),
-            &projects.to_string(),
+            &format!("{:.0}", projects_shown),
             t(p.lang, "按构建描述文件识别"),
             Color32::from_rgb(0x10, 0xB9, 0x81),
         );
@@ -188,7 +197,10 @@ fn stats_row(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     });
 }
 
-fn lang_panel(app: &App, ui: &mut egui::Ui, p: &Palette) {
+fn lang_panel(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let ctx = ui.ctx().clone();
+    // 进入页面时条形图从 0 长出来
+    let appear = app.counter("overview_bars", 1.0, &ctx);
     theme::card(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         theme::section_title(ui, p, t(p.lang, "语言分布"), t(p.lang, "按可回收体积"));
@@ -224,7 +236,7 @@ fn lang_panel(app: &App, ui: &mut egui::Ui, p: &Palette) {
                 p,
                 t(p.lang, lang.label()),
                 &human_size(*size),
-                *size as f32 / max as f32,
+                (*size as f32 / max as f32) * appear,
                 lang.color(),
             );
         }

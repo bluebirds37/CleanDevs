@@ -91,25 +91,19 @@ fn store_list(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
 fn store_card(ui: &mut egui::Ui, p: &Palette, store: &DepStore, active: bool) -> bool {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 66.0), egui::Sense::click());
-    let hovered = resp.hovered();
-    let bg = if active {
-        p.accent_soft
-    } else if hovered {
-        p.card_soft
-    } else {
-        p.card
-    };
+    let ctx = ui.ctx().clone();
+    // 悬停/选中都是渐变的，切换仓库时卡片不会硬切
+    let hover = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
+    let on = ctx.animate_bool_with_time(resp.id.with("act"), active, 0.20);
+    let base = crate::anim::lerp_color(p.card, p.card_soft, hover);
+    let bg = crate::anim::lerp_color(base, p.accent_soft, on);
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(12),
         Stroke::new(
             1.0,
-            if active {
-                theme::alpha(p.accent, 0.6)
-            } else {
-                p.border
-            },
+            crate::anim::lerp_color(p.border, theme::alpha(p.accent, 0.6), on),
         ),
         egui::StrokeKind::Inside,
     );
@@ -135,7 +129,7 @@ fn store_card(ui: &mut egui::Ui, p: &Palette, store: &DepStore, active: bool) ->
         egui::Align2::LEFT_CENTER,
         theme::ellipsis(t(p.lang, &store.label), 20),
         egui::FontId::proportional(12.5),
-        if active { p.accent } else { p.text },
+        crate::anim::lerp_color(p.text, p.accent, on),
     );
 
     let sub = t(p.lang, store.eco.label()).to_owned();
@@ -312,10 +306,10 @@ fn detail(app: &mut App, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
         StoreState::Scanning | StoreState::Unscanned => {
             theme::card(p).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                theme::empty_state(
+                // 旋转圈 + 呼吸省略号，表示正在读取
+                theme::loading_block(
                     ui,
                     p,
-                    "◌",
                     t(p.lang, "正在读取依赖库"),
                     t(p.lang, "仓库较大时需要几秒钟，完成后会列出每个包及其体积"),
                 );

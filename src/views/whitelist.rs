@@ -136,16 +136,16 @@ fn list_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         }
         if let Some(i) = remove {
             if let Some(path) = app.cfg.whitelist.get(i).cloned() {
-                app.confirm = Some(Confirm {
-                    title: t(p.lang, "移出白名单").to_owned(),
-                    lines: vec![
+                app.confirm = Some(Confirm::new(
+                    t(p.lang, "移出白名单").to_owned(),
+                    vec![
                         fmt(p.lang, "路径：{0}", &[&path.display()]),
                         t(p.lang, "移出后该目录下的产物将重新参与扫描与勾选。").to_owned(),
                     ],
-                    warning: String::new(),
-                    accept_label: t(p.lang, "确认移除").to_owned(),
-                    action: ConfirmAction::RemoveWhitelist(i),
-                });
+                    String::new(),
+                    t(p.lang, "确认移除").to_owned(),
+                    ConfirmAction::RemoveWhitelist(i),
+                ));
             }
         }
     });

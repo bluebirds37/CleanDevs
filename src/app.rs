@@ -1,15 +1,17 @@
 //! 应用状态与主框架（侧边导航 / 顶栏 / 状态栏 / 弹窗）。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Vec2};
 
+use crate::anim::{self, Tween};
 use crate::clean;
 use crate::config::{AppConfig, DeleteMode};
 use crate::deps::{self, DepPackage, DepStore, StoreState};
@@ -77,6 +79,27 @@ pub struct Confirm {
     pub warning: String,
     pub accept_label: String,
     pub action: ConfirmAction,
+    /// 弹窗出现的时刻，用于淡入动画
+    pub at: Instant,
+}
+
+impl Confirm {
+    pub fn new(
+        title: String,
+        lines: Vec<String>,
+        warning: String,
+        accept_label: String,
+        action: ConfirmAction,
+    ) -> Self {
+        Self {
+            title,
+            lines,
+            warning,
+            accept_label,
+            action,
+            at: Instant::now(),
+        }
+    }
 }
 
 pub struct Toast {
@@ -115,6 +138,21 @@ pub struct App {
     pub wl_input: String,
     pub root_input: String,
 
+    /// 正在执行的清理任务（完成后清空）
+    pub clean_job: Option<clean::CleanHandle>,
+    /// 清理结果，用于浮层的「完成」状态
+    pub clean_done: Option<clean::CleanSummary>,
+    clean_started: Option<Instant>,
+    clean_done_at: Option<Instant>,
+    /// 进度条的显示值（缓动逼近真实进度）
+    clean_frac: Tween,
+
+    /// 页面切换进度 0..1，驱动淡入上移
+    page_t: f32,
+    /// 数字滚动等动画的补间值，键名在各视图里固定
+    counters: HashMap<&'static str, Tween>,
+    top_rect: Option<egui::Rect>,
+
     scan_requested: bool,
 }
 
@@ -151,6 +189,14 @@ impl App {
             toast: None,
             wl_input: String::new(),
             root_input: String::new(),
+            clean_job: None,
+            clean_done: None,
+            clean_started: None,
+            clean_done_at: None,
+            clean_frac: Tween::new(0.0),
+            page_t: 1.0,
+            counters: HashMap::new(),
+            top_rect: None,
             scan_requested: false,
         }
     }
@@ -201,6 +247,8 @@ impl App {
         self.scan_elapsed = result.elapsed;
         self.scan = None;
         self.scan_requested = false;
+        // 新结果让统计数字从 0 滚动到目标值
+        self.counters.clear();
         if result.cancelled {
             self.toast(self.t("扫描已取消"), true);
         } else {
@@ -280,9 +328,14 @@ impl App {
             return;
         }
         let (count, size) = self.selected();
-        self.confirm = Some(Confirm {
-            title: self.t("确认清理产物").to_owned(),
-            lines: vec![
+        let warning = if self.cfg.delete_mode == DeleteMode::Permanent {
+            self.t("永久删除不可恢复，请确认后继续。").to_owned()
+        } else {
+            String::new()
+        };
+        let confirm = Confirm::new(
+            self.t("确认清理产物").to_owned(),
+            vec![
                 crate::i18n::fmt(
                     self.cfg.lang,
                     "将删除 {0} 个目录，预计释放 {1}",
@@ -295,14 +348,11 @@ impl App {
                 ),
                 self.t("白名单内的目录不会出现在勾选范围内。").to_owned(),
             ],
-            warning: if self.cfg.delete_mode == DeleteMode::Permanent {
-                self.t("永久删除不可恢复，请确认后继续。").to_owned()
-            } else {
-                String::new()
-            },
-            accept_label: self.t("开始清理").to_owned(),
-            action: ConfirmAction::CleanArtifacts(selected),
-        });
+            warning,
+            self.t("开始清理").to_owned(),
+            ConfirmAction::CleanArtifacts(selected),
+        );
+        self.confirm = Some(confirm);
     }
 
     /// 只清理表格中的某一条产物（行内「清理」按钮）。
@@ -317,9 +367,14 @@ impl App {
         let path = artifact.path.clone();
         let shown = crate::scan::display_path(&path);
         let size = artifact.size;
-        self.confirm = Some(Confirm {
-            title: self.t("确认清理产物").to_owned(),
-            lines: vec![
+        let warning = if self.cfg.delete_mode == DeleteMode::Permanent {
+            self.t("永久删除不可恢复，请确认后继续。").to_owned()
+        } else {
+            String::new()
+        };
+        let confirm = Confirm::new(
+            self.t("确认清理产物").to_owned(),
+            vec![
                 crate::i18n::fmt(self.cfg.lang, "目录：{0}", &[&shown]),
                 crate::i18n::fmt(
                     self.cfg.lang,
@@ -332,36 +387,61 @@ impl App {
                     &[&self.cfg.delete_mode.label(self.cfg.lang)],
                 ),
             ],
-            warning: if self.cfg.delete_mode == DeleteMode::Permanent {
-                self.t("永久删除不可恢复，请确认后继续。").to_owned()
-            } else {
-                String::new()
-            },
-            accept_label: self.t("开始清理").to_owned(),
-            action: ConfirmAction::CleanArtifacts(vec![path]),
-        });
+            warning,
+            self.t("开始清理").to_owned(),
+            ConfirmAction::CleanArtifacts(vec![path]),
+        );
+        self.confirm = Some(confirm);
     }
 
-    fn perform_clean(&mut self, paths: Vec<PathBuf>) {
+    /// 把待清理目标交给后台线程逐条删除，界面用进度浮层展示。
+    fn perform_clean(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let lang = self.cfg.lang;
         let mode = self.cfg.delete_mode;
-        let mut ok = 0usize;
-        let mut freed = 0u64;
-        let mut failures: Vec<String> = Vec::new();
-        for path in paths {
-            let size = self
-                .artifacts
-                .iter()
-                .find(|a| a.path == path)
-                .map(|a| a.size)
-                .unwrap_or(0);
-            match clean::remove(&path, mode, self.cfg.lang) {
-                Ok(()) => {
-                    ok += 1;
-                    freed += size;
+        let items: Vec<clean::CleanItem> = paths
+            .into_iter()
+            .map(|path| {
+                let size = self
+                    .artifacts
+                    .iter()
+                    .find(|a| a.path == path)
+                    .map(|a| a.size)
+                    .unwrap_or(0);
+                clean::CleanItem {
+                    label: scan::display_path(&path),
+                    path,
+                    size,
                 }
-                Err(e) => failures.push(e),
-            }
+            })
+            .collect();
+        if items.is_empty() {
+            return;
         }
+        self.clean_frac.set(0.0);
+        self.clean_done = None;
+        self.clean_done_at = None;
+        self.clean_started = Some(Instant::now());
+        self.clean_job = Some(clean::start(items, mode, lang, ctx.clone()));
+        ctx.request_repaint();
+    }
+
+    pub fn is_cleaning(&self) -> bool {
+        self.clean_job.is_some()
+    }
+
+    fn poll_clean(&mut self) {
+        let Some(handle) = &self.clean_job else {
+            return;
+        };
+        let Some(summary) = handle.poll() else { return };
+        self.clean_job = None;
+        self.refresh_after_clean();
+        self.clean_done_at = Some(Instant::now());
+        self.clean_done = Some(summary);
+    }
+
+    /// 清理结束后同步内存数据：移除已消失的产物、重算项目统计、依赖库回到未扫描。
+    fn refresh_after_clean(&mut self) {
         self.artifacts.retain(|a| a.path.exists());
         for proj in &mut self.projects {
             proj.artifact_count = 0;
@@ -373,22 +453,6 @@ impl App {
                 proj.artifact_size += a.size;
             }
         }
-        if failures.is_empty() {
-            let msg = crate::i18n::fmt(
-                self.cfg.lang,
-                "清理完成：{0} 个目录，释放 {1}",
-                &[&ok, &human_size(freed)],
-            );
-            self.toast(&msg, false);
-        } else {
-            let first = failures.first().cloned().unwrap_or_default();
-            let msg = crate::i18n::fmt(
-                self.cfg.lang,
-                "清理了 {0} 个，{1} 个失败：{2}",
-                &[&ok, &failures.len(), &first],
-            );
-            self.toast(&msg, true);
-        }
         self.stores = deps::discover();
         let ready: Vec<bool> = self.stores.iter().map(|s| s.is_ready()).collect();
         for (s, was) in self.stores.iter_mut().zip(ready) {
@@ -396,6 +460,37 @@ impl App {
                 s.state = StoreState::Unscanned;
             }
         }
+    }
+
+    /// 收起进度浮层并给出结果提示。
+    fn dismiss_clean_overlay(&mut self) {
+        let Some(summary) = self.clean_done.take() else {
+            return;
+        };
+        self.clean_done_at = None;
+        self.clean_started = None;
+        let lang = self.cfg.lang;
+        let msg = if summary.cancelled {
+            crate::i18n::fmt(
+                lang,
+                "清理已取消：已处理 {0} 个，释放 {1}",
+                &[&(summary.ok), &human_size(summary.freed)],
+            )
+        } else if summary.failed.is_empty() {
+            crate::i18n::fmt(
+                lang,
+                "清理完成：{0} 个目录，释放 {1}",
+                &[&summary.ok, &human_size(summary.freed)],
+            )
+        } else {
+            let first = summary.failed.first().cloned().unwrap_or_default();
+            crate::i18n::fmt(
+                lang,
+                "清理了 {0} 个，{1} 个失败：{2}",
+                &[&summary.ok, &summary.failed.len(), &first],
+            )
+        };
+        self.toast(&msg, summary.cancelled || !summary.failed.is_empty());
     }
 
     // ---------------------------------------------------------- 依赖库
@@ -447,9 +542,9 @@ impl App {
         let Some(store) = self.stores.get(idx) else {
             return;
         };
-        self.confirm = Some(Confirm {
-            title: self.t("确认清空依赖库").to_owned(),
-            lines: vec![
+        let confirm = Confirm::new(
+            self.t("确认清空依赖库").to_owned(),
+            vec![
                 crate::i18n::fmt(
                     self.cfg.lang,
                     "目标：{0}",
@@ -467,12 +562,12 @@ impl App {
                     &[&self.cfg.delete_mode.label(self.cfg.lang)],
                 ),
             ],
-            warning: self
-                .t("清空后依赖需要重新下载（npm install / mvn 构建 / go mod download）。")
+            self.t("清空后依赖需要重新下载（npm install / mvn 构建 / go mod download）。")
                 .to_owned(),
-            accept_label: self.t("清空依赖库").to_owned(),
-            action: ConfirmAction::ClearStore(idx),
-        });
+            self.t("清空依赖库").to_owned(),
+            ConfirmAction::ClearStore(idx),
+        );
+        self.confirm = Some(confirm);
     }
 
     pub fn request_delete_package(&mut self, store_idx: usize, pkg_idx: usize) {
@@ -482,17 +577,18 @@ impl App {
         let Some(pkg) = store.packages.get(pkg_idx) else {
             return;
         };
-        self.confirm = Some(Confirm {
-            title: self.t("删除依赖包").to_owned(),
-            lines: vec![
+        let confirm = Confirm::new(
+            self.t("删除依赖包").to_owned(),
+            vec![
                 crate::i18n::fmt(self.cfg.lang, "包名：{0} {1}", &[&pkg.name, &pkg.version]),
                 crate::i18n::fmt(self.cfg.lang, "体积：{0}", &[&human_size(pkg.size)]),
                 crate::i18n::fmt(self.cfg.lang, "路径：{0}", &[&pkg.path.display()]),
             ],
-            warning: String::new(),
-            accept_label: self.t("删除").to_owned(),
-            action: ConfirmAction::DeletePackage(store_idx, pkg_idx),
-        });
+            String::new(),
+            self.t("删除").to_owned(),
+            ConfirmAction::DeletePackage(store_idx, pkg_idx),
+        );
+        self.confirm = Some(confirm);
     }
 
     fn perform_clear_store(&mut self, idx: usize) {
@@ -542,7 +638,11 @@ impl App {
     }
 
     pub fn set_page(&mut self, page: Page) {
-        self.page = page;
+        if self.page != page {
+            self.page = page;
+            // 重置页面淡入进度，切页时内容有个轻微的浮现过程
+            self.page_t = 0.0;
+        }
     }
 
     pub fn add_root_dialog(&mut self, ctx: &egui::Context) {
@@ -595,7 +695,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let ctx = ui.ctx().clone();
-        egui::Panel::top("cf_topbar")
+        let panel = egui::Panel::top("cf_topbar")
             .exact_size(62.0)
             .frame(
                 Frame::new()
@@ -612,8 +712,23 @@ impl App {
                     );
                     ui.add_space(6.0);
                     let scanning = self.is_scanning();
+                    let cleaning = self.is_cleaning();
                     let roots = self.cfg.roots.len();
-                    let label = if scanning {
+                    if scanning || cleaning {
+                        theme::spinner_ui(ui, 12.0, p.accent);
+                        ui.add_space(2.0);
+                    }
+                    let label = if let Some(job) = &self.clean_job {
+                        crate::i18n::fmt(
+                            p.lang,
+                            "清理中 {0}/{1} · 释放 {2}",
+                            &[
+                                &job.progress.done(),
+                                &job.progress.total(),
+                                &human_size(job.progress.freed()),
+                            ],
+                        )
+                    } else if scanning {
                         t(p.lang, "扫描进行中…").to_owned()
                     } else if roots == 0 {
                         t(p.lang, "尚未设置扫描目录").to_owned()
@@ -624,7 +739,15 @@ impl App {
                             &[&roots, &self.projects.len()],
                         )
                     };
-                    ui.label(RichText::new(label).size(11.5).color(p.faint));
+                    ui.label(
+                        RichText::new(label)
+                            .size(11.5)
+                            .color(if scanning || cleaning {
+                                p.accent
+                            } else {
+                                p.faint
+                            }),
+                    );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // 主操作放在最右侧
@@ -708,6 +831,53 @@ impl App {
                     });
                 });
             });
+        self.top_rect = Some(panel.response.rect);
+    }
+
+    /// 顶栏下沿的活动指示条：扫描 / 清理进行时显示流动高光与真实进度。
+    fn activity_strip(&mut self, ui: &mut egui::Ui) {
+        let busy = self.is_scanning() || self.is_cleaning();
+        if !busy {
+            return;
+        }
+        let Some(top) = self.top_rect else { return };
+        let ctx = ui.ctx().clone();
+        let p = self.pal;
+        let y = top.max.y - 1.0;
+        let line = egui::Rect::from_min_max(
+            egui::Pos2::new(top.min.x, y),
+            egui::Pos2::new(top.max.x, y + 2.0),
+        );
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("cf_activity_strip"),
+        ));
+        let frac = match &self.clean_job {
+            Some(job) => job.progress.frac(),
+            None => self
+                .progress()
+                .map(|pr| {
+                    (pr.dirs.load(std::sync::atomic::Ordering::Relaxed) as f32 / 900.0).min(0.95)
+                })
+                .unwrap_or(0.04),
+        }
+        .clamp(0.01, 1.0);
+        painter.rect_filled(line, 0, theme::alpha(p.accent, 0.16));
+        painter.rect_filled(
+            egui::Rect::from_min_size(line.min, Vec2::new(line.width() * frac, line.height())),
+            0,
+            p.accent,
+        );
+        // 流动高光
+        let phase = anim::time(&ctx);
+        let band = 110.0;
+        let x = (phase * 460.0).rem_euclid(line.width() + band) - band;
+        let seg = egui::Rect::from_min_size(
+            egui::Pos2::new(line.min.x + x, line.min.y),
+            Vec2::new(band, line.height()),
+        );
+        painter.rect_filled(seg.intersect(line), 0, theme::alpha(Color32::WHITE, 0.5));
+        ctx.request_repaint();
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
@@ -763,7 +933,7 @@ impl App {
 
                 for page in Page::ALL {
                     if self.nav_item(ui, page) {
-                        self.page = page;
+                        self.set_page(page);
                     }
                 }
 
@@ -773,6 +943,14 @@ impl App {
 
                 // 汇总
                 let total = self.total_artifact_size();
+                let (_, sel_size) = self.selected();
+                let ctx = ui.ctx().clone();
+                let total_shown = self.counter("sidebar_total", total as f32, &ctx) as u64;
+                let sel_frac = if total > 0 {
+                    self.counter("sidebar_sel", sel_size as f32 / total as f32, &ctx)
+                } else {
+                    0.0
+                };
                 ui.label(
                     RichText::new(t(p.lang, "本次扫描"))
                         .size(10.5)
@@ -780,7 +958,7 @@ impl App {
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(human_size(total))
+                    RichText::new(human_size(total_shown))
                         .size(20.0)
                         .strong()
                         .color(p.text),
@@ -796,17 +974,7 @@ impl App {
                 );
                 ui.add_space(6.0);
                 let (_, sel) = self.selected();
-                theme::progress_bar(
-                    ui,
-                    &p,
-                    if total > 0 {
-                        sel as f32 / total as f32
-                    } else {
-                        0.0
-                    },
-                    p.accent,
-                    5.0,
-                );
+                theme::progress_bar(ui, &p, sel_frac, p.accent, 5.0);
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(crate::i18n::fmt(p.lang, "已勾选 {0}", &[&human_size(sel)]))
@@ -842,19 +1010,19 @@ impl App {
         let height = 38.0;
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
-        let hovered = resp.hovered();
-        let bg = if active {
-            p.accent_soft
-        } else if hovered {
-            p.card_soft
-        } else {
-            Color32::TRANSPARENT
-        };
+        let ctx = ui.ctx().clone();
+        // 悬停与选中都做缓动：底色渐变、左侧指示条拉伸
+        let hover = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
+        let on = ctx.animate_bool_with_time(resp.id.with("act"), active, 0.20);
+        let base = anim::lerp_color(Color32::TRANSPARENT, p.card_soft, hover);
+        let bg = anim::lerp_color(base, p.accent_soft, on);
         ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
-        if active {
+        if on > 0.01 {
+            let full = height - 18.0;
+            let bar_h = full * anim::ease_out_cubic(on);
             let bar = egui::Rect::from_min_size(
-                rect.min + Vec2::new(0.0, 9.0),
-                Vec2::new(3.0, height - 18.0),
+                rect.min + Vec2::new(0.0, (height - bar_h) / 2.0),
+                Vec2::new(3.0, bar_h),
             );
             ui.painter()
                 .rect_filled(bar, CornerRadius::same(2), p.accent);
@@ -863,14 +1031,14 @@ impl App {
             rect.min + Vec2::new(14.0, (height - 16.0) / 2.0),
             Vec2::splat(16.0),
         );
-        let color = if active { p.accent } else { p.muted };
+        let color = anim::lerp_color(p.muted, p.accent, on);
         theme::paint_icon(ui.painter(), icon_rect, page.icon(), color);
         ui.painter().text(
             rect.min + Vec2::new(42.0, height / 2.0),
             egui::Align2::LEFT_CENTER,
             page.title(p.lang),
             egui::FontId::proportional(13.0),
-            if active { p.accent } else { p.text },
+            anim::lerp_color(p.text, p.accent, on),
         );
 
         let badge = match page {
@@ -908,7 +1076,23 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (text, color) = if let Some(pr) = self.progress() {
+                    let mut busy = false;
+                    let (text, color) = if let Some(job) = &self.clean_job {
+                        busy = true;
+                        (
+                            crate::i18n::fmt(
+                                p.lang,
+                                "清理中 {0}/{1} · 释放 {2}",
+                                &[
+                                    &job.progress.done(),
+                                    &job.progress.total(),
+                                    &human_size(job.progress.freed()),
+                                ],
+                            ),
+                            p.accent,
+                        )
+                    } else if let Some(pr) = self.progress() {
+                        busy = true;
                         (
                             {
                                 let dirs = pr.dirs.load(std::sync::atomic::Ordering::Relaxed);
@@ -945,7 +1129,12 @@ impl App {
                     } else {
                         (t(p.lang, "就绪 · 点击「开始扫描」").to_owned(), p.muted)
                     };
-                    theme::dot(ui, color, 3.0);
+                    // 有任务在跑时用呼吸光点，静止时用普通圆点
+                    if busy {
+                        theme::pulse_dot(ui, color, 3.0);
+                    } else {
+                        theme::dot(ui, color, 3.0);
+                    }
                     ui.label(RichText::new(text).size(11.0).color(p.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -967,12 +1156,31 @@ impl App {
         let lines = confirm.lines.clone();
         let warning = confirm.warning.clone();
         let accept_label = confirm.accept_label.clone();
+        let appear = anim::ease_out_cubic(confirm.at.elapsed().as_secs_f32() / 0.16);
+        if appear < 1.0 {
+            ctx.request_repaint();
+        }
+
+        // 背景压暗，让弹窗从页面里浮出来
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("cf_confirm_dim"),
+        ))
+        .rect_filled(
+            ctx.content_rect(),
+            0,
+            theme::alpha(Color32::BLACK, if p.dark { 0.34 } else { 0.20 } * appear),
+        );
 
         egui::Window::new("cf_confirm")
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fade_in(true)
+            .anchor(
+                egui::Align2::CENTER_CENTER,
+                Vec2::new(0.0, (1.0 - appear) * 12.0),
+            )
             .frame(
                 Frame::new()
                     .fill(p.card)
@@ -1026,7 +1234,7 @@ impl App {
             let action = self.confirm.take().map(|c| c.action);
             if let Some(action) = action {
                 match action {
-                    ConfirmAction::CleanArtifacts(paths) => self.perform_clean(paths),
+                    ConfirmAction::CleanArtifacts(paths) => self.perform_clean(paths, ctx),
                     ConfirmAction::ClearStore(i) => self.perform_clear_store(i),
                     ConfirmAction::DeletePackage(s, pk) => self.perform_delete_package(s, pk),
                     ConfirmAction::RemoveWhitelist(i) => {
@@ -1043,20 +1251,279 @@ impl App {
         }
     }
 
+    /// 数字滚动：把目标值缓动逼近后返回当前显示值，用于「统计数字跳变」的场景。
+    pub fn counter(&mut self, key: &'static str, target: f32, ctx: &egui::Context) -> f32 {
+        let dt = anim::dt(ctx);
+        let tween = self.counters.entry(key).or_insert_with(|| Tween::new(0.0));
+        let value = tween.approach(target, dt, 7.5);
+        // 用相对误差判断是否收敛，避免大数值永远「差一点点」导致持续重绘
+        let settled = (value - target).abs() <= target.abs().max(1.0) * 1e-4;
+        if !settled {
+            ctx.request_repaint();
+        }
+        value
+    }
+
+    /// 仅测试用：把所有动画补间直接落到目标值，截图才是稳定的一帧。
+    #[cfg(test)]
+    pub fn settle_animations(&mut self) {
+        self.page_t = 1.0;
+        let total = self.total_artifact_size();
+        let (_, sel) = self.selected();
+        let frac = if total > 0 {
+            sel as f32 / total as f32
+        } else {
+            0.0
+        };
+        for (key, value) in [
+            ("overview_total", total as f32),
+            ("overview_count", self.artifacts.len() as f32),
+            ("overview_projects", self.projects.len() as f32),
+            ("overview_bars", 1.0),
+            ("artifacts_sel_frac", frac),
+            ("sidebar_total", total as f32),
+            ("sidebar_sel", frac),
+        ] {
+            self.counters.insert(key, Tween::new(value));
+        }
+    }
+
+    /// 清理进度浮层：遮罩 + 居中卡片；逐条推进时进度条、百分比与用时都在走。
+    fn clean_overlay(&mut self, ctx: &egui::Context) {
+        if self.clean_job.is_none() && self.clean_done.is_none() {
+            return;
+        }
+        let p = self.pal;
+        let dt = anim::dt(ctx);
+
+        // 真实进度只按条数跳变，这里用补间把它抹平
+        let target = self
+            .clean_job
+            .as_ref()
+            .map(|j| j.progress.frac())
+            .unwrap_or(1.0);
+        let frac = self.clean_frac.approach(target, dt, 16.0);
+
+        let opened = self.clean_started.unwrap_or_else(Instant::now);
+        let enter = anim::ease_out_cubic(opened.elapsed().as_secs_f32() / 0.22);
+        let leaving = self
+            .clean_done_at
+            .map(|at| anim::clamp01((at.elapsed().as_secs_f32() - 1.15) / 0.32))
+            .unwrap_or(0.0);
+        if leaving >= 1.0 {
+            self.dismiss_clean_overlay();
+            return;
+        }
+        let fade = (enter * (1.0 - leaving)).clamp(0.0, 1.0);
+        let done_progress = self
+            .clean_done_at
+            .map(|at| anim::clamp01(at.elapsed().as_secs_f32() / 0.42))
+            .unwrap_or(0.0);
+
+        let running = self.clean_job.is_some();
+        let (total, done_n, freed, failed_n, current, elapsed) = match &self.clean_job {
+            Some(job) => (
+                job.progress.total(),
+                job.progress.done(),
+                job.progress.freed(),
+                job.progress.failed(),
+                job.progress.current(),
+                job.elapsed(),
+            ),
+            None => match &self.clean_done {
+                Some(s) => (
+                    s.ok + s.skipped,
+                    s.ok,
+                    s.freed,
+                    s.failed.len(),
+                    String::new(),
+                    s.elapsed,
+                ),
+                None => (0, 0, 0, 0, String::new(), 0.0),
+            },
+        };
+        let cancelling = self
+            .clean_job
+            .as_ref()
+            .map(|j| j.progress.cancelling())
+            .unwrap_or(false);
+
+        let lang = p.lang;
+        let title = if running {
+            t(lang, "正在清理…").to_owned()
+        } else {
+            t(lang, "清理完成").to_owned()
+        };
+        let detail = if running {
+            crate::i18n::fmt(
+                lang,
+                "已完成 {0} / {1} · 释放 {2} · 用时 {3}s",
+                &[
+                    &done_n,
+                    &total,
+                    &human_size(freed),
+                    &format!("{:.1}", elapsed),
+                ],
+            )
+        } else {
+            crate::i18n::fmt(
+                lang,
+                "共 {0} 个目录 · 释放 {1} · 用时 {2}s",
+                &[&done_n, &human_size(freed), &format!("{:.1}", elapsed)],
+            )
+        };
+        let note = if running {
+            theme::ellipsis(&current, 58)
+        } else if failed_n > 0 {
+            crate::i18n::fmt(lang, "其中 {0} 个失败", &[&failed_n])
+        } else {
+            t(lang, "全部成功").to_owned()
+        };
+        let bar_color = if running { p.accent } else { p.success };
+
+        let card_w = 470.0;
+        let card_h = 196.0;
+        let screen = ctx.content_rect();
+        let card = egui::Rect::from_center_size(
+            screen.center() + Vec2::new(0.0, (1.0 - enter) * 16.0),
+            Vec2::new(card_w, card_h),
+        );
+        let mut cancel_clicked = false;
+
+        egui::Area::new(egui::Id::unique("cf_clean_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                // 遮罩顺带吃掉点击，清理过程中不会误触页面上的按钮
+                let (dim, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(dim, 0, theme::alpha(Color32::BLACK, 0.46 * fade));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+                    ui.set_opacity(fade.max(0.02));
+                    Frame::new()
+                        .fill(p.card)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(20))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 18],
+                            blur: 48,
+                            spread: 0,
+                            color: theme::alpha(Color32::BLACK, 0.30),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(card_w - 40.0);
+
+                            ui.horizontal(|ui| {
+                                let (icon, _) =
+                                    ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                                if running {
+                                    anim::spinner(
+                                        ui.painter(),
+                                        icon.center(),
+                                        13.0,
+                                        p.accent,
+                                        anim::spin(ui.ctx(), 0.85),
+                                        2.2,
+                                    );
+                                } else {
+                                    anim::check_badge(
+                                        ui.painter(),
+                                        icon.center(),
+                                        16.0,
+                                        p.success,
+                                        p.success_soft,
+                                        done_progress,
+                                    );
+                                }
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&title).size(15.0).strong().color(p.text),
+                                    );
+                                    ui.label(RichText::new(&detail).size(11.0).color(p.muted));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{:.0}%", frac * 100.0))
+                                            .size(24.0)
+                                            .strong()
+                                            .color(bar_color),
+                                    );
+                                });
+                            });
+
+                            ui.add_space(12.0);
+                            theme::progress_bar_anim(ui, &p, frac, bar_color, 8.0, running);
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(&note).size(10.5).color(p.faint));
+
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                if running {
+                                    let label = if cancelling {
+                                        t(lang, "正在取消…")
+                                    } else {
+                                        t(lang, "取消清理")
+                                    };
+                                    if theme::ghost_button(ui, &p, label).clicked() {
+                                        cancel_clicked = true;
+                                    }
+                                    ui.label(
+                                        RichText::new(t(
+                                            lang,
+                                            "取消后剩余目标不再处理，已删除的不会恢复",
+                                        ))
+                                        .size(10.0)
+                                        .color(p.faint),
+                                    );
+                                } else {
+                                    theme::dot(ui, p.success, 3.0);
+                                    ui.label(
+                                        RichText::new(t(lang, "列表已刷新"))
+                                            .size(10.5)
+                                            .color(p.muted),
+                                    );
+                                }
+                            });
+                        });
+                });
+            });
+
+        if cancel_clicked {
+            if let Some(job) = &self.clean_job {
+                job.cancel();
+            }
+        }
+        ctx.request_repaint();
+    }
+
     fn toast_layer(&mut self, ctx: &egui::Context) {
         let Some(t) = &self.toast else { return };
-        if t.at.elapsed().as_secs_f32() > 5.0 {
+        const HOLD: f32 = 4.4;
+        const FADE: f32 = 0.45;
+        let age = t.at.elapsed().as_secs_f32();
+        if age > HOLD + FADE {
             self.toast = None;
             return;
         }
         let p = self.pal;
         let color = if t.error { p.danger } else { p.success };
         let text = t.text.clone();
+        // 入场：从下方滑入并淡入；停留后整体淡出
+        let enter = anim::ease_out_cubic(age / 0.20);
+        let exit = 1.0 - anim::ease_in_cubic((age - HOLD) / FADE);
+        let opacity = (enter * exit).clamp(0.0, 1.0);
+        let lift = (1.0 - enter) * 14.0;
+        let mut clicked = false;
         egui::Area::new(egui::Id::unique("cf_toast"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -46.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -46.0 + lift))
+            .fade_in(false)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
+                ui.set_opacity(opacity.max(0.02));
+                let response = Frame::new()
                     .fill(p.card)
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(12))
@@ -1070,11 +1537,24 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             theme::dot(ui, color, 3.5);
-                            ui.label(RichText::new(text).size(12.0).color(p.text));
+                            ui.label(RichText::new(&text).size(12.0).color(p.text));
                         });
-                    });
+                    })
+                    .response;
+                clicked = response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
             });
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if clicked {
+            self.toast = None;
+            return;
+        }
+        if !(0.25..=HOLD).contains(&age) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
     }
 }
 
@@ -1092,6 +1572,7 @@ impl eframe::App for App {
 
         self.poll_scan();
         self.poll_dep_scans();
+        self.poll_clean();
 
         // 进入依赖页时自动扫描当前仓库
         if self.page == Page::Deps && !self.stores.is_empty() {
@@ -1110,14 +1591,27 @@ impl eframe::App for App {
             self.scan_requested = false;
         }
 
-        // Esc 关闭弹窗
-        if self.confirm.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.confirm = None;
+        // 切页动画推进
+        if self.page_t < 1.0 {
+            self.page_t = (self.page_t + anim::dt(ctx) / 0.24).min(1.0);
+            ctx.request_repaint();
         }
 
-        // 扫描中持续刷新进度
+        // Esc 关闭弹窗；清理进行中则取消（已删除的不受影响）
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.confirm.is_some() {
+                self.confirm = None;
+            } else if let Some(job) = &self.clean_job {
+                job.cancel();
+            }
+        }
+
+        // 扫描/清理中持续刷新进度
         if self.is_scanning() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        if self.is_cleaning() {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -1134,6 +1628,7 @@ impl App {
 
         self.side_panel(ui);
         self.top_bar(ui);
+        self.activity_strip(ui);
         self.status_bar(ui);
 
         egui::CentralPanel::default()
@@ -1143,15 +1638,25 @@ impl App {
                 top: 16,
                 bottom: 14,
             }))
-            .show(ui, |ui| match self.page {
-                Page::Overview => views::overview::show(self, ui),
-                Page::Artifacts => views::artifacts::show(self, ui),
-                Page::Deps => views::deps_view::show(self, ui, &ctx),
-                Page::Whitelist => views::whitelist::show(self, ui),
-                Page::Settings => views::settings::show(self, ui),
+            .show(ui, |ui| {
+                // 切页动画：内容淡入 + 轻微上移，避免整页瞬间换掉
+                let appear = anim::ease_out_cubic(self.page_t);
+                ui.set_opacity(0.16 + 0.84 * appear);
+                if appear < 1.0 {
+                    ui.add_space((1.0 - appear) * 9.0);
+                    ui.ctx().request_repaint();
+                }
+                match self.page {
+                    Page::Overview => views::overview::show(self, ui),
+                    Page::Artifacts => views::artifacts::show(self, ui),
+                    Page::Deps => views::deps_view::show(self, ui, &ctx),
+                    Page::Whitelist => views::whitelist::show(self, ui),
+                    Page::Settings => views::settings::show(self, ui),
+                }
             });
 
         self.confirm_dialog(&ctx);
+        self.clean_overlay(&ctx);
         self.toast_layer(&ctx);
     }
 }
@@ -1229,6 +1734,41 @@ mod tests {
         }];
         app.cfg.whitelist = vec![std::path::PathBuf::from("/tmp/cleandevs-demo/protected")];
         app
+    }
+
+    /// 清理进度浮层截图（中/英），文档里展示进度与动画用。
+    #[test]
+    fn render_clean_progress_screenshot() {
+        use egui_kittest::Harness;
+        let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots"));
+        std::fs::create_dir_all(out).unwrap();
+
+        for (lang, suffix) in [(crate::i18n::Lang::Zh, "zh"), (crate::i18n::Lang::En, "en")] {
+            let mut app = demo_app(lang);
+            app.page = Page::Artifacts;
+            app.clean_job = Some(crate::clean::demo_handle(
+                9,
+                4,
+                1_240_000_000,
+                "~/CodeSpaces/acme-web/node_modules",
+            ));
+            app.clean_started = Some(Instant::now() - Duration::from_millis(600));
+            app.clean_frac.set(0.44);
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(1440.0, 920.0))
+                .wgpu()
+                .with_accessibility_check(false)
+                .with_context_setup(move |ctx| {
+                    theme::install(ctx, lang, false);
+                })
+                .build_ui(|ui| app.draw(ui));
+            // 浮层里有旋转指示，永远不会「安静」下来，按固定帧数推进
+            harness.run_steps(12);
+            let image = harness.render().expect("render clean progress");
+            image
+                .save(out.join(format!("clean-progress-{suffix}.png")))
+                .expect("save png");
+        }
     }
 
     #[test]
@@ -1452,6 +1992,7 @@ mod tests {
         app.stores = vec![maven, uv];
         app.last_scan = Some(std::time::SystemTime::now());
         app.scan_elapsed = 7.3;
+        app.settle_animations();
         app
     }
 

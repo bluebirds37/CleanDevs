@@ -41,13 +41,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     if app.artifacts.is_empty() {
         if app.is_scanning() {
-            theme::empty_state(
-                ui,
-                &p,
-                "…",
-                t(p.lang, "正在扫描"),
-                t(p.lang, "扫描完成后这里会列出所有可清理的产物目录"),
-            );
+            theme::card(&p).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::loading_block(
+                    ui,
+                    &p,
+                    t(p.lang, "正在扫描"),
+                    t(p.lang, "扫描完成后这里会列出所有可清理的产物目录"),
+                );
+            });
         } else if app.cfg.roots.is_empty() {
             root_onboarding(app, ui, &p);
         } else {
@@ -126,9 +128,19 @@ fn filtered(app: &App) -> Vec<usize> {
 }
 
 fn summary_bar(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let ctx = ui.ctx().clone();
+    let (count, size) = app.selected();
+    let total_all = app.total_artifact_size();
+    // 已选占比的进度条做缓动，勾选时是「长上去」而不是跳变
+    let target = if total_all > 0 {
+        size as f32 / total_all as f32
+    } else {
+        0.0
+    };
+    let shown = app.counter("artifacts_sel_frac", target, &ctx);
+    let cleaning = app.is_cleaning();
     theme::card(p).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let (count, size) = app.selected();
             ui.label(
                 RichText::new(fmt(p.lang, "已选 {0} 项", &[&count]))
                     .size(13.0)
@@ -196,6 +208,29 @@ fn summary_bar(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 if theme::ghost_button(ui, p, t(p.lang, "全选")).clicked() {
                     app.select_all(true);
                 }
+            });
+        });
+        ui.add_space(8.0);
+        // 已选体积占比：勾选即时反馈，清理时显示流光
+        theme::progress_bar_anim(ui, p, shown, p.accent, 4.0, cleaning);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let label = if cleaning {
+                t(p.lang, "正在清理…").to_owned()
+            } else {
+                fmt(
+                    p.lang,
+                    "已选 {0} / {1}",
+                    &[&human_size(size), &human_size(total_all)],
+                )
+            };
+            ui.label(RichText::new(label).size(10.0).color(p.faint));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{:.0}%", shown * 100.0))
+                        .size(10.0)
+                        .color(if count > 0 { p.accent } else { p.faint }),
+                );
             });
         });
     });
