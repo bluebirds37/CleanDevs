@@ -1,5 +1,7 @@
 # CleanDevs · 开发产物扫描清理与依赖管家
 
+**简体中文** ｜ [English](README.en.md)
+
 跨平台桌面工具（Rust + egui/eframe）。**一句话：清理编译中间过程与打包产物，并可视化管理各语言本地依赖库。**
 
 Build-artifact cleaner and dependency explorer for every language you use — Node, Java, Python, Rust, Go, .NET, C/C++, Swift, Dart, PHP, Ruby.
@@ -225,7 +227,7 @@ for t in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --locked --target $t
   arch=${t%%-*}
   mkdir -p "dist/cleandevs-v0.0.1-macos-$arch"
-  cp "target/$t/release/cleandevs" README.md LICENSE "dist/cleandevs-v0.0.1-macos-$arch/"
+  cp "target/$t/release/cleandevs" README.md README.en.md LICENSE "dist/cleandevs-v0.0.1-macos-$arch/"
   tar -czf "dist/cleandevs-v0.0.1-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.1-macos-$arch"
 done
 gh release upload v0.0.1 dist/*.tar.gz --clobber
@@ -273,3 +275,7 @@ gh release upload v0.0.1 dist/*.tar.gz --clobber
 - [ ] 依赖版本更新检查（可选联网）
 - [ ] 规则自定义（用户添加目录名 / 排除名）
 - [ ] 更多语言（繁体中文、德语、法语）
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。英文文档：[README.en.md](README.en.md)。

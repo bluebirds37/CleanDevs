@@ -64,7 +64,7 @@ jobs:
           NAME="${BIN_NAME}-v${VERSION}-${{ matrix.asset }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/${BIN_NAME}" "dist/${NAME}/"
-          cp README.md LICENSE "dist/${NAME}/"
+          cp README.md README.en.md LICENSE "dist/${NAME}/"
           tar -czf "dist/${NAME}.${{ matrix.archive }}" -C dist "${NAME}"
           rm -rf "dist/${NAME}"
 
@@ -77,7 +77,7 @@ jobs:
           NAME="${BIN_NAME}-v${VERSION}-${{ matrix.asset }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" "dist/${NAME}/"
-          cp README.md LICENSE "dist/${NAME}/"
+          cp README.md README.en.md LICENSE "dist/${NAME}/"
           cd dist && 7z a "${NAME}.${{ matrix.archive }}" "${NAME}" > /dev/null
           rm -rf "${NAME}"
 
@@ -128,7 +128,7 @@ jobs:
           NAME="${BIN_NAME}-v${VERSION}-macos-${{ matrix.arch }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/${BIN_NAME}" "dist/${NAME}/"
-          cp README.md LICENSE "dist/${NAME}/"
+          cp README.md README.en.md LICENSE "dist/${NAME}/"
           tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
           rm -rf "dist/${NAME}"
 

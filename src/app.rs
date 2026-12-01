@@ -1474,27 +1474,34 @@ mod tests {
     #[test]
     fn render_dark_screenshot() {
         use egui_kittest::Harness;
-        let lang = crate::i18n::Lang::Zh;
         let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots"));
         std::fs::create_dir_all(out).unwrap();
 
-        let mut app = demo_app(lang);
-        app.cfg.theme_dark = true;
-        app.pal = theme::palette(lang, true);
-        let mut harness = Harness::builder()
-            .with_size(egui::Vec2::new(1440.0, 920.0))
-            .wgpu()
-            .with_accessibility_check(false)
-            .with_context_setup(move |ctx| {
-                theme::install(ctx, lang, true);
-            })
-            .build_ui(|ui| app.draw(ui));
-        harness.run();
-        harness.run();
-        let image = harness.render().expect("render dark");
-        image
-            .save(out.join("overview-zh-dark.png"))
-            .expect("save png");
+        for lang in [crate::i18n::Lang::Zh, crate::i18n::Lang::En] {
+            let mut app = demo_app(lang);
+            app.cfg.theme_dark = true;
+            app.pal = theme::palette(lang, true);
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(1440.0, 920.0))
+                .wgpu()
+                .with_accessibility_check(false)
+                .with_context_setup(move |ctx| {
+                    theme::install(ctx, lang, true);
+                })
+                .build_ui(|ui| app.draw(ui));
+            harness.run();
+            harness.run();
+            let image = harness.render().expect("render dark");
+            let suffix = match lang {
+                crate::i18n::Lang::Zh => "zh",
+                crate::i18n::Lang::En => "en",
+                crate::i18n::Lang::Ko => "ko",
+                crate::i18n::Lang::Ja => "ja",
+            };
+            image
+                .save(out.join(format!("overview-{suffix}-dark.png")))
+                .expect("save png");
+        }
     }
 
     #[test]
