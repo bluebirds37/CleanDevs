@@ -122,6 +122,117 @@ pub struct Toast {
     pub error: bool,
 }
 
+/// 扫描清理列表的缓存视图：筛选 / 排序 / 分类计数只算一次，
+/// 滚动、悬停、补间动画期间都不再重复遍历全部产物。
+#[derive(Clone, Default)]
+pub struct ArtifactView {
+    pub indices: Arc<Vec<usize>>,
+    pub kind_counts: Vec<(ArtifactKind, usize)>,
+    pub lang_counts: Vec<(Lang, usize)>,
+    /// 当前结果里的最大体积，用于体积列的比例条
+    pub max_size: u64,
+    pub total_size: u64,
+    pub protected: usize,
+}
+
+impl ArtifactView {
+    pub fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub fn kind_count(&self, kind: ArtifactKind) -> usize {
+        self.kind_counts
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    pub fn lang_count(&self, lang: Lang) -> usize {
+        self.lang_counts
+            .iter()
+            .find(|(l, _)| *l == lang)
+            .map_or(0, |(_, n)| *n)
+    }
+}
+
+/// 列表缓存的键：只包含会影响结果的筛选条件，输入框每敲一个字才会重算。
+#[derive(Clone, PartialEq)]
+struct ViewKey {
+    query: String,
+    kind: Option<ArtifactKind>,
+    lang: Option<Lang>,
+    only_checked: bool,
+    min_size: u64,
+    sort_recent: bool,
+}
+
+/// 依赖库包列表缓存：(仓库下标, 关键词, 是否按体积, 数据版本, 索引)
+type DepViewCache = (usize, String, bool, u64, Arc<Vec<usize>>);
+
+fn build_view(artifacts: &[Artifact], key: &ViewKey) -> ArtifactView {
+    let mut kind_counts: Vec<(ArtifactKind, usize)> =
+        ArtifactKind::ALL.iter().map(|k| (*k, 0)).collect();
+    let mut lang_counts: Vec<(Lang, usize)> = Lang::ALL.iter().map(|l| (*l, 0)).collect();
+    let mut total_size = 0u64;
+    let mut protected = 0usize;
+    for a in artifacts {
+        if let Some(slot) = kind_counts.iter_mut().find(|(k, _)| *k == a.kind) {
+            slot.1 += 1;
+        }
+        if let Some(slot) = lang_counts.iter_mut().find(|(l, _)| *l == a.lang) {
+            slot.1 += 1;
+        }
+        total_size += a.size;
+        protected += usize::from(a.protected);
+    }
+
+    let mut indices: Vec<usize> = Vec::with_capacity(artifacts.len());
+    let mut max_size = 0u64;
+    for (i, a) in artifacts.iter().enumerate() {
+        if let Some(kind) = key.kind {
+            if a.kind != kind {
+                continue;
+            }
+        }
+        if let Some(lang) = key.lang {
+            if a.lang != lang {
+                continue;
+            }
+        }
+        if key.only_checked && !a.checked {
+            continue;
+        }
+        if a.size < key.min_size {
+            continue;
+        }
+        if !key.query.is_empty() {
+            let hit = a.name.to_lowercase().contains(&key.query)
+                || a.project.to_lowercase().contains(&key.query)
+                || a.path.to_string_lossy().to_lowercase().contains(&key.query);
+            if !hit {
+                continue;
+            }
+        }
+        indices.push(i);
+        max_size = max_size.max(a.size);
+    }
+
+    if key.sort_recent {
+        indices.sort_by(|a, b| artifacts[*b].modified.cmp(&artifacts[*a].modified));
+    } else {
+        indices.sort_by_key(|i| std::cmp::Reverse(artifacts[*i].size));
+    }
+
+    ArtifactView {
+        indices: Arc::new(indices),
+        kind_counts,
+        lang_counts,
+        max_size,
+        total_size,
+        protected,
+    }
+}
+
 pub struct App {
     pub cfg: AppConfig,
     pub pal: Palette,
@@ -168,6 +279,18 @@ pub struct App {
     top_rect: Option<egui::Rect>,
 
     scan_requested: bool,
+
+    /// 产物数据版本号：扫描 / 清理 / 勾选后自增，让列表缓存失效
+    artifacts_rev: u64,
+    view_key: Option<ViewKey>,
+    view_rev: u64,
+    view: ArtifactView,
+    /// 列表因筛选变化而重排的时刻，用于入场淡入
+    list_anim: Instant,
+
+    /// 依赖库包列表的缓存：键是 (仓库, 关键词, 排序) + 数据版本
+    dep_view: Option<DepViewCache>,
+    dep_rev: u64,
 }
 
 impl App {
@@ -212,6 +335,13 @@ impl App {
             counters: HashMap::new(),
             top_rect: None,
             scan_requested: false,
+            artifacts_rev: 1,
+            view_key: None,
+            view_rev: 0,
+            view: ArtifactView::default(),
+            list_anim: Instant::now() - Duration::from_secs(10),
+            dep_view: None,
+            dep_rev: 1,
         }
     }
 
@@ -258,6 +388,7 @@ impl App {
         let Some(result) = result else { return };
         self.artifacts = result.artifacts;
         self.projects = result.projects;
+        self.bump_artifacts();
         self.scan_elapsed = result.elapsed;
         self.scan = None;
         self.scan_requested = false;
@@ -306,6 +437,7 @@ impl App {
             // 全选只作用于可清理项；取消全选则清空所有勾选，避免残留受保护项
             a.checked = value && a.selectable();
         }
+        self.bump_artifacts();
     }
 
     pub fn invert_selection(&mut self) {
@@ -314,10 +446,90 @@ impl App {
                 a.checked = !a.checked;
             }
         }
+        self.bump_artifacts();
     }
 
     pub fn total_artifact_size(&self) -> u64 {
         self.artifacts.iter().map(|a| a.size).sum()
+    }
+
+    /// 产物数据变了（扫描、清理、勾选）。列表缓存据此失效。
+    pub fn bump_artifacts(&mut self) {
+        self.artifacts_rev = self.artifacts_rev.wrapping_add(1);
+    }
+
+    /// 当前筛选 / 排序下的可见行（带缓存）。返回 `Arc`，视图里可以继续可变借用 `App`。
+    pub fn view(&mut self) -> ArtifactView {
+        let key = ViewKey {
+            query: self.q_artifact.trim().to_lowercase(),
+            kind: self.kind_filter,
+            lang: self.lang_filter,
+            only_checked: self.only_checked,
+            min_size: self.min_size,
+            sort_recent: self.sort_recent,
+        };
+        let stale = match &self.view_key {
+            Some(cached) => *cached != key || self.view_rev != self.artifacts_rev,
+            None => true,
+        };
+        if !stale {
+            return self.view.clone();
+        }
+        // 只有筛选条件变了才重新播放入场动画；勾选、清理只换内容不重放
+        let filter_changed = self.view_key.as_ref().is_some_and(|cached| *cached != key);
+        self.view = build_view(&self.artifacts, &key);
+        self.view_key = Some(key);
+        self.view_rev = self.artifacts_rev;
+        if filter_changed {
+            self.list_anim = Instant::now();
+        }
+        self.view.clone()
+    }
+
+    /// 列表入场动画的进度（0..1），`stagger` 是行在可视区内的序号。
+    pub fn list_appear(&self, stagger: usize) -> f32 {
+        let elapsed = self.list_anim.elapsed().as_secs_f32();
+        let delay = (stagger.min(14) as f32) * 0.012;
+        anim::ease_out_cubic((elapsed - delay) / 0.22)
+    }
+
+    /// 依赖库包列表（筛选 + 排序）带缓存，避免每帧对上千个包重排。
+    pub fn dep_indices(&mut self) -> Arc<Vec<usize>> {
+        let store_idx = self.active_store.min(self.stores.len().saturating_sub(1));
+        let query = self.q_dep.trim().to_lowercase();
+        let by_size = self.dep_sort_size;
+        let fresh = match &self.dep_view {
+            Some((i, q, s, rev, _)) => {
+                *i == store_idx && *q == query && *s == by_size && *rev == self.dep_rev
+            }
+            None => false,
+        };
+        if fresh {
+            return self.dep_view.as_ref().expect("checked above").4.clone();
+        }
+
+        let mut list: Vec<usize> = Vec::new();
+        if let Some(store) = self.stores.get(store_idx) {
+            for (i, pkg) in store.packages.iter().enumerate() {
+                if !query.is_empty()
+                    && !pkg.name.to_lowercase().contains(&query)
+                    && !pkg.version.to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                list.push(i);
+            }
+            let pkgs = &store.packages;
+            if by_size {
+                list.sort_by_key(|i| std::cmp::Reverse(pkgs[*i].size));
+            } else {
+                list.sort_by(|a, b| pkgs[*a].name.cmp(&pkgs[*b].name));
+            }
+        }
+
+        let out = Arc::new(list);
+        self.dep_view = Some((store_idx, query, by_size, self.dep_rev, out.clone()));
+        out
     }
 
     pub fn latest_activity(&self) -> Option<SystemTime> {
@@ -438,6 +650,7 @@ impl App {
     /// 清理结束后同步内存数据：移除已消失的产物、重算项目统计、依赖库回到未扫描。
     fn refresh_after_clean(&mut self) {
         self.artifacts.retain(|a| a.path.exists());
+        self.bump_artifacts();
         for proj in &mut self.projects {
             proj.artifact_count = 0;
             proj.artifact_size = 0;
@@ -526,6 +739,7 @@ impl App {
                         store.packages = packages;
                         store.size = size;
                         store.state = StoreState::Ready;
+                        self.dep_rev = self.dep_rev.wrapping_add(1);
                     }
                     Err(e) => store.state = StoreState::Failed(e),
                 }
@@ -1315,6 +1529,8 @@ impl App {
     #[cfg(test)]
     pub fn settle_animations(&mut self) {
         self.page_t = 1.0;
+        self.list_anim = Instant::now() - Duration::from_secs(10);
+        self.bump_artifacts();
         let total = self.total_artifact_size();
         let (_, sel) = self.selected();
         let frac = if total > 0 {
@@ -2284,6 +2500,40 @@ mod tests {
         // 越界索引不应 panic
         app.request_clean_one(99);
         assert!(app.confirm.is_none());
+    }
+
+    #[test]
+    fn list_view_cache_is_reused_and_invalidated() {
+        let mut app = test_app();
+        let first = app.view();
+        assert_eq!(first.len(), 4);
+        assert_eq!(first.kind_count(ArtifactKind::Build), 1);
+        assert_eq!(first.protected, 0);
+
+        // 条件没变时复用同一份索引，滚动不会重新排序
+        let again = app.view();
+        assert!(
+            Arc::ptr_eq(&first.indices, &again.indices),
+            "列表缓存应被复用"
+        );
+
+        // 改筛选条件后重建
+        app.kind_filter = Some(ArtifactKind::Deps);
+        let deps = app.view();
+        assert_eq!(deps.len(), 1);
+        assert_eq!(app.artifacts[deps.indices[0]].kind, ArtifactKind::Deps);
+
+        // 「只看已选」在勾选变化后必须失效，否则取消勾选的行会留在列表里
+        app.only_checked = true;
+        assert_eq!(app.view().len(), 0, "依赖目录默认未勾选");
+        app.artifacts[deps.indices[0]].checked = true;
+        app.bump_artifacts();
+        let checked = app.view();
+        assert_eq!(checked.len(), 1);
+        assert!(app.artifacts[checked.indices[0]].checked);
+        app.artifacts[checked.indices[0]].checked = false;
+        app.bump_artifacts();
+        assert_eq!(app.view().len(), 0, "取消勾选后应从「只看已选」里消失");
     }
 
     #[test]

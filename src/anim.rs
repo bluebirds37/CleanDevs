@@ -168,6 +168,36 @@ pub fn check_badge(
     }
 }
 
+/// 描出一条对勾（不带圆底），`progress` 控制描边长度，用于自绘勾选框。
+pub fn check_mark(
+    painter: &Painter,
+    center: Pos2,
+    scale: f32,
+    color: Color32,
+    progress: f32,
+    width: f32,
+) {
+    let progress = clamp01(progress);
+    if progress <= 0.0 {
+        return;
+    }
+    let a = center + Vec2::new(-0.78, 0.02) * scale;
+    let b = center + Vec2::new(-0.22, 0.56) * scale;
+    let c = center + Vec2::new(0.80, -0.52) * scale;
+    let l1 = (b - a).length().max(0.001);
+    let l2 = (c - b).length().max(0.001);
+    let d = (l1 + l2) * progress;
+    let stroke = Stroke::new(width, color);
+    if d <= l1 {
+        painter.add(Shape::line(vec![a, a + (b - a) * (d / l1)], stroke));
+    } else {
+        painter.add(Shape::line(
+            vec![a, b, b + (c - b) * ((d - l1) / l2)],
+            stroke,
+        ));
+    }
+}
+
 /// 呼吸光晕：在已有圆点外画一圈随时间扩散的淡色环，用于「正在工作」的状态点。
 pub fn halo(painter: &Painter, center: Pos2, radius: f32, color: Color32, phase: f32) {
     let spread = 1.0 + 2.6 * phase;

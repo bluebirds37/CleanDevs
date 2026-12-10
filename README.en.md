@@ -10,20 +10,20 @@ A cross-platform desktop tool built with Rust + egui/eframe. **In one line: clea
 
 Works with everything you build — Node, Java, Python, Rust, Go, .NET, C/C++, Swift, Dart, PHP, Ruby.
 
-![release](https://img.shields.io/badge/release-v0.0.1-4F46E5) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-059669) ![rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![ui](https://img.shields.io/badge/ui-egui%200.37-4F46E5) ![i18n](https://img.shields.io/badge/i18n-zh%20%7C%20en%20%7C%20ko%20%7C%20ja-0EA5E9) ![license](https://img.shields.io/badge/license-MIT-blue)
+![release](https://img.shields.io/badge/release-v0.0.2-4F46E5) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-059669) ![rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![ui](https://img.shields.io/badge/ui-egui%200.37-4F46E5) ![i18n](https://img.shields.io/badge/i18n-zh%20%7C%20en%20%7C%20ko%20%7C%20ja-0EA5E9) ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ---
 
-## Download (v0.0.1)
+## Download (v0.0.2)
 
-Grab the archive for your platform from [Releases · v0.0.1](https://github.com/bluebirds37/CleanDevs/releases/tag/v0.0.1). Unpack and run — no runtime to install:
+Grab the archive for your platform from [Releases · v0.0.2](https://github.com/bluebirds37/CleanDevs/releases/tag/v0.0.2). Unpack and run — no runtime to install:
 
 | Platform | File | How to run |
 | --- | --- | --- |
-| macOS (Apple Silicon) | `cleandevs-v0.0.1-macos-aarch64.tar.gz` | Unpack, then `./cleandevs`. If Gatekeeper blocks it: right-click → Open, or `xattr -dr com.apple.quarantine ./cleandevs` |
-| macOS (Intel) | `cleandevs-v0.0.1-macos-x86_64.tar.gz` | Same as above |
-| Windows 10/11 x64 | `cleandevs-v0.0.1-windows-x64.zip` | Unpack and double-click `cleandevs.exe` |
-| Linux x64 | `cleandevs-v0.0.1-linux-x64.tar.gz` | Unpack, then `./cleandevs` — needs an X11 or Wayland desktop with OpenGL (glibc ≥ 2.35, i.e. Ubuntu 22.04+ / Debian 12+) |
+| macOS (Apple Silicon) | `cleandevs-v0.0.2-macos-aarch64.tar.gz` | Unpack, then `./cleandevs`. If Gatekeeper blocks it: right-click → Open, or `xattr -dr com.apple.quarantine ./cleandevs` |
+| macOS (Intel) | `cleandevs-v0.0.2-macos-x86_64.tar.gz` | Same as above |
+| Windows 10/11 x64 | `cleandevs-v0.0.2-windows-x64.zip` | Unpack and double-click `cleandevs.exe` |
+| Linux x64 | `cleandevs-v0.0.2-linux-x64.tar.gz` | Unpack, then `./cleandevs` — needs an X11 or Wayland desktop with OpenGL (glibc ≥ 2.35, i.e. Ubuntu 22.04+ / Debian 12+) |
 
 Every release ships `SHA256SUMS.txt` so you can verify integrity. Or build from source:
 
@@ -87,8 +87,9 @@ Nothing is scanned on first launch — you get an onboarding card instead:
 - **50+ rules across languages:** Node/front-end, Java, Python (including uv / poetry / pipenv virtualenvs), Rust, Go, .NET, C/C++, Swift, Dart, PHP, Ruby.
 - **Two-condition matching to avoid accidents:** distinctive names like `node_modules`, `.venv`, `__pycache__` are conclusive on their own, while generic names (`build`, `dist`, `target`, `bin`, `out`, `vendor`) only count when a project manifest sits next to them (`package.json`, `pom.xml`, `Cargo.toml`, `go.mod`, `*.csproj`, `CMakeLists.txt`, `Package.swift`, `uv.lock`, …).
 - **Two-phase scanning:** a cheap structural walk (metadata only) collects projects and candidate directories, then rayon computes size / file count / last-modified for each candidate in parallel. Progress is reported through atomics and the UI refreshes every 120 ms.
-- **Table and filters:** directory, kind (deps / build / cache / env / package / test), project, full path, size, file count, last modified — plus keyword search, filters by kind / language / size threshold, sorting by size or time, and a "selected only" view.
-- **Selection:** single toggle, select all, invert, clear; the selected count and reclaimable size show both at the top and in the status bar.
+- **Table and filters:** directory, kind (deps / build / cache / env / package / test), project, full path, size (with a magnitude bar), file count, last modified — plus keyword search, filters by kind / language / size threshold, sorting by size or time (from the toolbar or by clicking a column header), and a "selected only" view. Narrow windows drop the path and file columns first so the main column always stays wide.
+- **A fluid list:** the list is a custom virtualised view that only renders visible rows, and the filtered/sorted indices are cached in `App::view` keyed by (query / kind / language / size / sort) — scrolling, hovering and animating never re-scan the whole artifact set. Hover and selection fade over 100–160 ms (selected rows also get a left accent bar), and changing a filter triggers a short staggered fade-in.
+- **Selection:** click anywhere on a row to tick it (no need to hit the little box); the checkbox fill and check mark are animated. Select all, invert and clear are available, and the selected count plus reclaimable size show both at the top and in the status bar.
 - **Per-row cleanup:** each row ends with `Open | Clean`, so you can delete a single folder without ticking anything first — it still goes through the same confirmation dialog; whitelisted rows show a "Whitelist" badge instead.
 - **Confirmation with an inline delete-mode switch:** the dialog lists count and size, and lets you flip between **Trash (recoverable)** and **Permanent (frees space now)** right there — the warning box and danger styling follow the choice. It applies to that run only and never rewrites the global default in Settings (Trash by default).
 - **Background cleanup with live progress:** deletion runs on a worker thread, item by item, while a progress overlay reports the live percentage, `3 / 12 done`, cumulative space freed, elapsed time and the folder currently being removed. Cancel at any time — deleted folders are not restored, remaining ones are simply skipped. When it finishes you get a check-mark animation plus a summary, and the table/status refresh automatically.
@@ -139,6 +140,7 @@ Every animation is a hand-drawn eased tween (no extra UI dependency), and repain
 | Cleaning | Full-screen dim + centered progress card: percentage, item count, freed bytes, elapsed time, current target; a check mark pops in on completion |
 | Numbers | Overview stats and the sidebar total roll from 0 to their value after a scan; language bars grow from zero |
 | Dependencies | Spinner plus breathing ellipsis while reading; store cards cross-fade on hover/selection |
+| Lists | Row hover/selection fade with an accent bar on selected rows, staggered fade-in after filter changes, and a stroke-drawn checkbox |
 | Toasts & dialogs | Toasts slide in from the bottom-right and fade out (click to dismiss); dialog backdrop fades and the card lifts |
 
 All progress bars go through `theme::progress_bar_anim`: track, rounded fill, top highlight, and — when `live` — a looping shimmer plus a leading dot once the fraction is known.
@@ -230,7 +232,7 @@ Platform notes:
 ```
 src/
 ├── main.rs        window/icon setup, CLI: --scan-report / --deps-report
-├── app.rs         app state, side navigation, header, status bar, clean & dep flows, confirm dialog, clean progress overlay
+├── app.rs         app state (incl. cached list filtering/sorting), side navigation, header, status bar, clean & dep flows, confirm dialog, clean progress overlay
 ├── anim.rs        motion primitives: easing curves, exponential tween, pulse/spin phase, hand-drawn spinner and check mark
 ├── i18n.rs        translation tables (Lang + 350 ROWS + {0} placeholder filling)
 ├── theme.rs       palette (light/dark), CJK font fallback, hand-drawn card/button/chip/progress-bar/icon widgets
@@ -241,7 +243,7 @@ src/
 ├── config.rs      config persistence (language, whitelist, roots, theme, delete mode, scan options)
 ├── clean.rs       deletion (trash/permanent) + path guards + background clean job with progress + reveal in file manager
 ├── logo.rs        brand mark rendered procedurally (4×4 supersampling) for window icon / UI / icon assets
-└── views/         the five pages: overview, scan & clean, dependencies, whitelist, settings
+└── views/         the five pages: overview, scan & clean (custom virtualised list), dependencies, whitelist, settings
 assets/            brand assets: logo.svg, multi-size PNGs, icon.icns / icon.ico
 docs/screenshots/  documentation screenshots (generated by tests)
 ```
@@ -279,7 +281,7 @@ Tests cover: multi-language artifact detection, whitelist protection, generic na
 `.github/workflows/release.yml`: pushing a `v*` tag compiles **Linux x64 / Windows x64**, packs them into `tar.gz` / `zip` and creates a GitHub Release (with `SHA256SUMS.txt`).
 
 ```bash
-git tag v0.0.1 && git push origin v0.0.1
+git tag v0.0.2 && git push origin v0.0.2
 ```
 
 macOS archives are built on a local machine and attached to the same release (hosted macOS runners are unavailable on some accounts, where the job is cancelled immediately; if your account supports them, set the repository variable `MACOS_RUNNERS=true` in Settings → Variables and CI produces them too):
@@ -289,11 +291,11 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --locked --target $t
   arch=${t%%-*}
-  mkdir -p "dist/cleandevs-v0.0.1-macos-$arch"
-  cp "target/$t/release/cleandevs" README.md README.en.md LICENSE "dist/cleandevs-v0.0.1-macos-$arch/"
-  tar -czf "dist/cleandevs-v0.0.1-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.1-macos-$arch"
+  mkdir -p "dist/cleandevs-v0.0.2-macos-$arch"
+  cp "target/$t/release/cleandevs" README.md README.en.md LICENSE "dist/cleandevs-v0.0.2-macos-$arch/"
+  tar -czf "dist/cleandevs-v0.0.2-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.2-macos-$arch"
 done
-gh release upload v0.0.1 dist/*.tar.gz --clobber
+gh release upload v0.0.2 dist/*.tar.gz --clobber
 ```
 
 `.github/workflows/ci.yml` runs `cargo fmt --check`, `cargo clippy -D warnings` and the unit tests on Linux and Windows (the screenshot tests are skipped in CI since they need a GPU).

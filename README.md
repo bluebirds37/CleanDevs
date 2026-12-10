@@ -10,20 +10,20 @@
 
 Build-artifact cleaner and dependency explorer for every language you use — Node, Java, Python, Rust, Go, .NET, C/C++, Swift, Dart, PHP, Ruby.
 
-![release](https://img.shields.io/badge/release-v0.0.1-4F46E5) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-059669) ![rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![ui](https://img.shields.io/badge/ui-egui%200.37-4F46E5) ![i18n](https://img.shields.io/badge/i18n-zh%20%7C%20en%20%7C%20ko%20%7C%20ja-0EA5E9) ![license](https://img.shields.io/badge/license-MIT-blue)
+![release](https://img.shields.io/badge/release-v0.0.2-4F46E5) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-059669) ![rust](https://img.shields.io/badge/rust-1.85%2B-orange) ![ui](https://img.shields.io/badge/ui-egui%200.37-4F46E5) ![i18n](https://img.shields.io/badge/i18n-zh%20%7C%20en%20%7C%20ko%20%7C%20ja-0EA5E9) ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ---
 
-## 下载安装（v0.0.1）
+## 下载安装（v0.0.2）
 
-前往 [Releases · v0.0.1](https://github.com/bluebirds37/CleanDevs/releases/tag/v0.0.1) 下载对应平台的压缩包，解压即用，无需安装运行时：
+前往 [Releases · v0.0.2](https://github.com/bluebirds37/CleanDevs/releases/tag/v0.0.2) 下载对应平台的压缩包，解压即用，无需安装运行时：
 
 | 平台 | 文件 | 运行方式 |
 | --- | --- | --- |
-| macOS（Apple Silicon） | `cleandevs-v0.0.1-macos-aarch64.tar.gz` | 解压后运行 `./cleandevs`；若被 Gatekeeper 拦下，右键 →「打开」，或 `xattr -dr com.apple.quarantine ./cleandevs` |
-| macOS（Intel） | `cleandevs-v0.0.1-macos-x86_64.tar.gz` | 同上 |
-| Windows 10/11 x64 | `cleandevs-v0.0.1-windows-x64.zip` | 解压后双击 `cleandevs.exe` |
-| Linux x64 | `cleandevs-v0.0.1-linux-x64.tar.gz` | 解压后 `./cleandevs`，需要 X11 或 Wayland 桌面环境 + OpenGL（glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+） |
+| macOS（Apple Silicon） | `cleandevs-v0.0.2-macos-aarch64.tar.gz` | 解压后运行 `./cleandevs`；若被 Gatekeeper 拦下，右键 →「打开」，或 `xattr -dr com.apple.quarantine ./cleandevs` |
+| macOS（Intel） | `cleandevs-v0.0.2-macos-x86_64.tar.gz` | 同上 |
+| Windows 10/11 x64 | `cleandevs-v0.0.2-windows-x64.zip` | 解压后双击 `cleandevs.exe` |
+| Linux x64 | `cleandevs-v0.0.2-linux-x64.tar.gz` | 解压后 `./cleandevs`，需要 X11 或 Wayland 桌面环境 + OpenGL（glibc ≥ 2.35，即 Ubuntu 22.04+ / Debian 12+） |
 
 每个 Release 附 `SHA256SUMS.txt` 便于校验完整性。也可从源码构建：
 
@@ -87,8 +87,9 @@ cargo build --release        # 产物：target/release/cleandevs（约 9 MB）
 - **多语言产物识别**：50+ 条规则覆盖 Node/前端、Java、Python（含 uv / poetry / pipenv 虚拟环境）、Rust、Go、.NET、C/C++、Swift、Dart、PHP、Ruby。
 - **双条件判定，避免误删**：`node_modules`、`.venv`、`__pycache__` 这类独特目录名可直接判定；`build` / `dist` / `target` / `bin` / `out` / `vendor` 等通用名称必须同时存在项目描述文件（`package.json`、`pom.xml`、`Cargo.toml`、`go.mod`、`*.csproj`、`CMakeLists.txt`、`Package.swift`、`uv.lock`…）才判定为产物。
 - **两阶段扫描**：先做一次廉价的结构遍历（只读元数据）收集项目与候选目录，再用 rayon 并行统计每个目录的体积 / 文件数 / 最新修改时间；进度通过原子量上报，界面每 120ms 刷新。
-- **表格与筛选**：目录名 + 类型（依赖/编译/缓存/环境/打包/测试）+ 所属项目 + 完整路径 + 体积 + 文件数 + 最后修改；支持关键词搜索、按类型/语言/体积阈值过滤、按体积或时间排序、只看已选。
-- **勾选交互**：单选、全选、反选、清空，顶部与底部同时显示「已选 N 项 · 可释放 X」。
+- **表格与筛选**：目录名 + 类型（依赖/编译/缓存/环境/打包/测试）+ 所属项目 + 完整路径 + 体积（带量级条）+ 文件数 + 最后修改；支持关键词搜索、按类型/语言/体积阈值过滤、按体积或时间排序（工具条或直接点列头）、只看已选。窄窗口会依次收起「路径」「文件」列，主列始终够宽。
+- **流畅的列表**：列表是自绘的虚拟化视图，只渲染可视区内的行；筛选与排序结果按（关键词 / 类型 / 语言 / 体积 / 排序）缓存在 `App::view` 里，滚动、悬停、动画期间都不会重复遍历全部产物。行悬停与选中是 100–160ms 的渐变（选中行还有左侧强调条），筛选变化时列表会做一次很短的错峰淡入。
+- **勾选交互**：点行内任意空白处即可勾选/取消（不用精确点到小方框），方框的填充与对勾都是描边动画；支持全选、反选、清空，顶部与底部同时显示「已选 N 项 · 可释放 X」。
 - **单条清理**：表格每行右侧是「打开 | 清理」，点「清理」直接对这一条发起删除（同样走二次确认弹窗），不必先勾选；白名单条目该位置仍显示「白名单」标记。
 - **二次确认 + 弹窗内切换删除方式**：清理前弹窗列出数量、体积，并在弹窗里直接切换「回收站（可恢复）」或「永久删除（立即释放空间）」，切换后警告提示与危险配色同步变化；该选择只作用于本次操作，不改动设置页的全局默认值（默认回收站）。
 - **后台清理 + 实时进度**：删除在后台线程逐条执行，界面弹出进度浮层（实时百分比、`已完成 3 / 12`、累计释放体积、用时、当前目标路径），进度条带流光；可随时取消，已删除的不回滚、剩余目标不再处理。完成后打勾动画 + 结果提示，列表与依赖库状态自动同步。
@@ -139,6 +140,7 @@ cargo build --release        # 产物：target/release/cleandevs（约 9 MB）
 | 清理 | 全屏遮罩 + 居中进度卡片：百分比、条数、释放体积、用时、当前目标；完成后圆底打勾弹出动画 |
 | 数值 | 概览统计、侧边栏总量在扫描结束时从 0 滚动到目标值，语言分布条形图从 0 长出 |
 | 依赖库 | 读取中显示旋转圈 + 呼吸省略号；仓库卡片选中/悬停渐变 |
+| 列表 | 行悬停/选中渐变 + 选中强调条，筛选变化后错峰淡入；勾选框填充与对勾描出 |
 | 提示与弹窗 | Toast 从右下角滑入淡出（可点击关闭），确认弹窗遮罩渐显、整体上浮 |
 
 进度条统一走 `theme::progress_bar_anim`：轨道 + 圆角填充 + 顶部高光，`live` 时叠加循环流光并在进度已知时点亮前端光点。
@@ -230,7 +232,7 @@ cargo run --release -- --deps-report
 ```
 src/
 ├── main.rs        窗口/图标初始化，CLI：--scan-report / --deps-report
-├── app.rs         应用状态、侧边导航、顶栏、状态栏、清理与依赖扫描流程、确认弹窗、清理进度浮层
+├── app.rs         应用状态（含列表筛选/排序缓存）、侧边导航、顶栏、状态栏、清理与依赖扫描流程、确认弹窗、清理进度浮层
 ├── anim.rs        动画基础：缓动曲线、指数补间、脉冲/旋转相位、自绘 spinner 与打勾
 ├── i18n.rs        多语言词表（Lang + 350 条 ROWS + {0} 占位符填充）
 ├── theme.rs       调色板（浅/深）、CJK 字体回退、卡片/按钮/芯片/进度条/图标等自绘控件
@@ -241,7 +243,7 @@ src/
 ├── config.rs      配置持久化（语言、白名单、根目录、主题、删除方式、扫描参数）
 ├── clean.rs       删除执行（回收站/永久）+ 路径防护 + 后台清理任务与进度 + 文件管理器定位
 ├── logo.rs        品牌标志：程序化渲染（4×4 超采样），供窗口图标 / 界面 / 图标素材使用
-└── views/         概览、扫描清理、依赖库、白名单、设置五个页面
+└── views/         概览、扫描清理（自绘虚拟化列表）、依赖库、白名单、设置五个页面
 assets/            品牌素材：logo.svg、多尺寸 PNG、icon.icns / icon.ico
 docs/screenshots/  文档截图（由测试自动生成）
 ```
@@ -277,7 +279,7 @@ cargo test writes_logo_assets                 # 重新生成 assets/ 下的 logo
 `.github/workflows/release.yml`：推一个 `v*` 标签即自动编译 **Linux x64 / Windows x64**，打包成 `tar.gz` / `zip` 并创建 GitHub Release（附 `SHA256SUMS.txt`）。
 
 ```bash
-git tag v0.0.1 && git push origin v0.0.1
+git tag v0.0.2 && git push origin v0.0.2
 ```
 
 macOS 包由本地机器构建后附加到同一个 Release（部分账号没有托管 macOS runner，job 会直接 `cancelled`；若账号支持，在仓库 Settings → Variables 加 `MACOS_RUNNERS=true` 即可让 CI 一并产出）：
@@ -287,11 +289,11 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --locked --target $t
   arch=${t%%-*}
-  mkdir -p "dist/cleandevs-v0.0.1-macos-$arch"
-  cp "target/$t/release/cleandevs" README.md README.en.md LICENSE "dist/cleandevs-v0.0.1-macos-$arch/"
-  tar -czf "dist/cleandevs-v0.0.1-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.1-macos-$arch"
+  mkdir -p "dist/cleandevs-v0.0.2-macos-$arch"
+  cp "target/$t/release/cleandevs" README.md README.en.md LICENSE "dist/cleandevs-v0.0.2-macos-$arch/"
+  tar -czf "dist/cleandevs-v0.0.2-macos-$arch.tar.gz" -C dist "cleandevs-v0.0.2-macos-$arch"
 done
-gh release upload v0.0.1 dist/*.tar.gz --clobber
+gh release upload v0.0.2 dist/*.tar.gz --clobber
 ```
 
 `.github/workflows/ci.yml` 在 Linux 与 Windows 上跑 `cargo fmt --check`、`cargo clippy -D warnings` 与单元测试（截图测试因依赖 GPU 而在 CI 中跳过）。

@@ -323,6 +323,78 @@ pub fn dot(ui: &mut Ui, color: Color32, radius: f32) -> Response {
     resp
 }
 
+/// 自绘勾选框：填充与对勾都带补间，勾选时是「渐显 + 描出」而不是硬切。
+pub fn check_box(ui: &mut Ui, p: &Palette, checked: bool, enabled: bool) -> Response {
+    let side = 15.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side + 6.0), Sense::click());
+    let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
+    let radius = CornerRadius::same(4);
+    let ctx = ui.ctx().clone();
+    let on = ctx.animate_bool_with_time(resp.id.with("on"), checked, 0.13);
+    let hover = ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered() && enabled, 0.12);
+    let tint = if enabled { p.accent } else { p.muted };
+
+    let base = crate::anim::lerp_color(
+        Color32::TRANSPARENT,
+        alpha(tint, if p.dark { 0.16 } else { 0.10 }),
+        hover,
+    );
+    let fill = crate::anim::lerp_color(base, tint, on);
+    let border = if enabled {
+        let idle = crate::anim::lerp_color(p.border, alpha(tint, 0.62), hover);
+        crate::anim::lerp_color(idle, tint, on)
+    } else {
+        alpha(p.border, 0.75)
+    };
+
+    ui.painter().rect_filled(box_rect, radius, fill);
+    ui.painter().rect_stroke(
+        box_rect,
+        radius,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    if on > 0.02 {
+        let color = if enabled {
+            Color32::WHITE
+        } else {
+            alpha(Color32::WHITE, 0.8)
+        };
+        crate::anim::check_mark(
+            ui.painter(),
+            box_rect.center(),
+            side * 0.34,
+            color,
+            crate::anim::ease_out_cubic(on),
+            1.9,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// 实心小三角，标明当前排序列与方向。
+pub fn sort_arrow(painter: &egui::Painter, center: Pos2, desc: bool, color: Color32) {
+    let r = 3.1;
+    let (y0, y1) = if desc {
+        (-r * 0.62, r * 0.72)
+    } else {
+        (r * 0.62, -r * 0.72)
+    };
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(center.x - r, center.y + y0),
+            Pos2::new(center.x + r, center.y + y0),
+            Pos2::new(center.x, center.y + y1),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
 // ---------------------------------------------------------------- 按钮
 
 fn paint_label_button(
@@ -698,6 +770,14 @@ pub fn hline(ui: &mut Ui, p: &Palette) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, p.border);
+}
+
+/// 更淡的分隔线，用于卡片内部的分区，不抢边框的层级。
+pub fn hline_soft(ui: &mut Ui, p: &Palette) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.border_soft);
 }
 
 pub fn icon_tile(ui: &mut Ui, p: &Palette, glyph: &str, color: Color32, size: f32) -> Rect {

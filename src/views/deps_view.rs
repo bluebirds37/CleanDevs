@@ -346,105 +346,107 @@ fn stat(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str, color: Color32
 
 fn package_table(app: &mut App, ui: &mut egui::Ui, p: &Palette, store_idx: usize) {
     let p = *p;
-    let query = app.q_dep.to_lowercase();
-    let mut items: Vec<usize> = app.stores[store_idx]
-        .packages
-        .iter()
-        .enumerate()
-        .filter(|(_, pkg)| {
-            query.is_empty()
-                || pkg.name.to_lowercase().contains(&query)
-                || pkg.version.contains(&query)
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if app.dep_sort_size {
-        items.sort_by(|a, b| {
-            app.stores[store_idx].packages[*b]
-                .size
-                .cmp(&app.stores[store_idx].packages[*a].size)
-        });
-    } else {
-        items.sort_by(|a, b| {
-            app.stores[store_idx].packages[*a]
-                .name
-                .cmp(&app.stores[store_idx].packages[*b].name)
-        });
-    }
+    let items = app.dep_indices();
+    let total = app.stores[store_idx].packages.len();
 
     theme::card(&p)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            TableBuilder::new(ui)
-                .striped(true)
-                .cell_layout(Layout::left_to_right(Align::Center))
-                .column(Column::remainder().at_least(180.0).clip(true))
-                .column(Column::initial(110.0).clip(true))
-                .column(Column::initial(88.0))
-                .column(Column::initial(108.0))
-                .column(Column::exact(96.0))
-                .header(28.0, |mut row| {
-                    for title in [
-                        t(p.lang, "包名"),
-                        t(p.lang, "版本"),
-                        t(p.lang, "体积"),
-                        t(p.lang, "最近使用"),
-                        "",
-                    ] {
-                        row.col(|ui| {
-                            ui.label(RichText::new(title).size(10.5).color(p.faint));
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(34.0, items.len(), |mut row| {
-                        let pi = items[row.index()];
-                        row.col(|ui| {
-                            let pkg = &app.stores[store_idx].packages[pi];
-                            ui.label(
-                                RichText::new(theme::ellipsis(&pkg.name, 44))
-                                    .size(11.5)
-                                    .color(p.text),
-                            )
-                            .on_hover_text(pkg.path.display().to_string());
-                        });
-                        row.col(|ui| {
-                            let pkg = &app.stores[store_idx].packages[pi];
-                            let v = if pkg.version.is_empty() {
-                                "—"
-                            } else {
-                                pkg.version.as_str()
-                            };
-                            ui.label(
-                                RichText::new(theme::ellipsis(v, 18))
-                                    .font(egui::FontId::monospace(10.5))
-                                    .color(p.muted),
-                            );
-                        });
-                        row.col(|ui| {
-                            let pkg = &app.stores[store_idx].packages[pi];
-                            ui.label(RichText::new(human_size(pkg.size)).size(11.5).color(p.text));
-                        });
-                        row.col(|ui| {
-                            let pkg = &app.stores[store_idx].packages[pi];
-                            ui.label(
-                                RichText::new(date_text(pkg.modified))
-                                    .size(10.5)
-                                    .color(p.muted),
-                            )
-                            .on_hover_text(ago_text(p.lang, pkg.modified));
-                        });
-                        row.col(|ui| {
-                            let path = app.stores[store_idx].packages[pi].path.clone();
-                            if theme::link_button(ui, &p, t(p.lang, "打开")).clicked() {
-                                clean::reveal(&path);
-                            }
-                            if theme::link_button(ui, &p, t(p.lang, "删除")).clicked() {
-                                app.request_delete_package(store_idx, pi);
-                            }
+            // 条纹与悬停都压到很淡：行内容才是视觉主体
+            ui.scope(|ui| {
+                let v = ui.visuals_mut();
+                v.faint_bg_color = theme::alpha(p.text, if p.dark { 0.034 } else { 0.026 });
+                v.widgets.hovered.bg_fill = theme::alpha(p.accent, 0.07);
+                v.selection.bg_fill = theme::alpha(p.accent, 0.12);
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .sense(egui::Sense::click())
+                    .cell_layout(Layout::left_to_right(Align::Center))
+                    .column(Column::remainder().at_least(180.0).clip(true))
+                    .column(Column::initial(110.0).clip(true))
+                    .column(Column::initial(88.0))
+                    .column(Column::initial(108.0))
+                    .column(Column::exact(96.0))
+                    .header(30.0, |mut row| {
+                        for (title, right) in [
+                            (t(p.lang, "包名"), false),
+                            (t(p.lang, "版本"), false),
+                            (t(p.lang, "体积"), true),
+                            (t(p.lang, "最近使用"), false),
+                            ("", false),
+                        ] {
+                            row.col(|ui| {
+                                if right {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(title).size(10.5).color(p.faint));
+                                    });
+                                } else {
+                                    ui.label(RichText::new(title).size(10.5).color(p.faint));
+                                }
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(38.0, items.len(), |mut row| {
+                            let pi = items[row.index()];
+                            row.col(|ui| {
+                                let pkg = &app.stores[store_idx].packages[pi];
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&pkg.name).size(11.5).color(p.text),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(pkg.path.display().to_string());
+                            });
+                            row.col(|ui| {
+                                let pkg = &app.stores[store_idx].packages[pi];
+                                let v = if pkg.version.is_empty() {
+                                    "—"
+                                } else {
+                                    pkg.version.as_str()
+                                };
+                                ui.label(
+                                    RichText::new(theme::ellipsis(v, 18))
+                                        .font(egui::FontId::monospace(10.5))
+                                        .color(p.muted),
+                                );
+                            });
+                            row.col(|ui| {
+                                let pkg = &app.stores[store_idx].packages[pi];
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(human_size(pkg.size)).size(11.5).color(
+                                        if pkg.size > 300 * 1024 * 1024 {
+                                            p.danger
+                                        } else {
+                                            p.text
+                                        },
+                                    ));
+                                });
+                            });
+                            row.col(|ui| {
+                                let pkg = &app.stores[store_idx].packages[pi];
+                                ui.label(
+                                    RichText::new(date_text(pkg.modified))
+                                        .size(10.5)
+                                        .color(p.muted),
+                                )
+                                .on_hover_text(ago_text(p.lang, pkg.modified));
+                            });
+                            row.col(|ui| {
+                                let path = app.stores[store_idx].packages[pi].path.clone();
+                                if theme::link_button(ui, &p, t(p.lang, "打开")).clicked() {
+                                    clean::reveal(&path);
+                                }
+                                if theme::link_button_colored(ui, &p, t(p.lang, "删除"), p.danger)
+                                    .clicked()
+                                {
+                                    app.request_delete_package(store_idx, pi);
+                                }
+                            });
                         });
                     });
-                });
+            });
         });
 
     ui.add_space(6.0);
@@ -452,7 +454,7 @@ fn package_table(app: &mut App, ui: &mut egui::Ui, p: &Palette, store_idx: usize
         RichText::new(fmt(
             p.lang,
             "显示 {0} / {1} 个包 · 删除单个包只影响本地缓存，重新构建会自动下载",
-            &[&items.len(), &app.stores[store_idx].packages.len()],
+            &[&items.len(), &total],
         ))
         .size(10.5)
         .color(p.faint),

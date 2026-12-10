@@ -1,6 +1,6 @@
 [package]
 name = "cleandevs"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 rust-version = "1.85"
 description = "CleanDevs - 跨平台开发产物扫描清理与依赖库管理工具"
